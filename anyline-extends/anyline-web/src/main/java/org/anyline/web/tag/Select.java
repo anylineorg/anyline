@@ -37,6 +37,7 @@ public class Select extends BaseBodyTag {
 	private String head; 
 	private String headValue; 
 	private String type = "select"; // 如果type=text则只显示选中项的text而不生成<select>
+	private String output = null; // 输出属性 代替 type = "select"
 	private String multiple = null;
 	private int size = 1;
  
@@ -79,6 +80,9 @@ public class Select extends BaseBodyTag {
 		}
 		try {
 			if ("text".equals(type)) {
+				output = textKey;
+			}
+			if(null != output){
 				if (null != items) {
 					if(items instanceof Map) {
 						Map map = (Map)items;
@@ -87,18 +91,18 @@ public class Select extends BaseBodyTag {
 							if(ClassUtil.isPrimitiveClass(item) || item instanceof String) {
 								html = item.toString();
 							}else{
-								html = BeanUtil.parseRuntimeValue(item, textKey);
+								html = BeanUtil.parseRuntimeValue(item, output);
 							}
 						}
 					}else {
 						for (Object item : items) {
 							String val = BeanUtil.parseRuntimeValue(item, valueKey, encrypt);
 							if (null != val && null != this.value && val.equals(value.toString())) {
-								html =  BeanUtil.parseRuntimeValue(item, textKey);
+								html =  BeanUtil.parseRuntimeValue(item, output);
 							}
 						}
 					}
-				} 
+				}
 			} else {
 				StringBuffer builder = new StringBuffer();
 				builder.append("<select ");
@@ -222,7 +226,15 @@ public class Select extends BaseBodyTag {
 		textKey = "NM"; 
 		multiple = null;
 		selector = null;
+		output = null;
+	}
 
+	public String getOutput() {
+		return output;
+	}
+
+	public void setOutput(String output) {
+		this.output = output;
 	}
 
 	public String getSelector() {
