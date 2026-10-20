@@ -105,7 +105,7 @@ public class Context {
     }
 
     public Context variable(Map<String, Object> values) {
-        values.putAll(values);
+        variables.putAll(values);
         return this;
     }
     public Context replace(String key, String content){
