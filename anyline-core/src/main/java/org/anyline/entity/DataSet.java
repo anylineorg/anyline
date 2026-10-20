@@ -5209,6 +5209,7 @@ public class DataSet<E extends DataRow> implements Collection<E>, Serializable, 
     public DataSet<E>  pivot(boolean extract, List<String> pks, List<String> classKeys, List<String> valueKeys) {
         DataSet<E>  result = distinct(extract, pks);
         DataSet<E>  classValues = distinct(classKeys);  // [{年度:2010,科目:数学},{年度:2010,科目:物理},{年度:2011,科目:数学}]
+        HashSet<String> keys = new HashSet<>();
         for (E row : result) {
             for (E classValue : classValues) {
                 DataRow params = new DataRow();
@@ -5225,6 +5226,7 @@ public class DataSet<E extends DataRow> implements Collection<E>, Serializable, 
                         } else {
                             row.put(finalKey, null);
                         }
+                        keys.add(finalKey);
                     }else {
                         for (String valueKey : valueKeys) {
                             // {2010-数学-分数:100;2010-数学-等级:A}
@@ -5233,9 +5235,11 @@ public class DataSet<E extends DataRow> implements Collection<E>, Serializable, 
                             } else {
                                 row.put(finalKey + "-" + valueKey, null);
                             }
+                            keys.add(finalKey + "-" + valueKey);
                         }
                     }
                 }else{
+                    keys.add(finalKey);
                     if (null != valueRow) {
                         row.put(finalKey, valueRow);
                     }else{
@@ -5245,6 +5249,7 @@ public class DataSet<E extends DataRow> implements Collection<E>, Serializable, 
             }
         }
         skip(false);
+        result.setAttribute("pivot_keys", keys);
         return result;
     }
     public DataSet<E> pivot(List<String> pks, List<String> classKeys, List<String> valueKeys) {
