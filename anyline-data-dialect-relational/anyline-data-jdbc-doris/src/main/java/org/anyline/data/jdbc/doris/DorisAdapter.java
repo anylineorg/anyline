@@ -1,11 +1,9 @@
 /*
- * Copyright 2006-2026 DeepBit Co.,Ltd. All rights reserved.
- *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
  *
- *      http://www.apache.org/licenses/LICENSE-2.0
+ *     http://www.apache.org/licenses/LICENSE-2.0
  *
  * Unless required by applicable law or agreed to in writing, software
  * distributed under the License is distributed on an "AS IS" BASIS,
@@ -37,6 +35,8 @@ import org.anyline.util.regular.RegularUtil;
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 @AnylineComponent("anyline.data.jdbc.adapter.doris")
 public class DorisAdapter extends MySQLGenusAdapter implements JDBCAdapter {
 
@@ -2038,22 +2038,37 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
                 "disable_auto_compaction" = "false",
                 "enable_single_replica_compaction" = "false"
             );*/
-                //分桶
-                String type = RegularUtil.cut(true, txt,  "DISTRIBUTED BY", "(");
-                if(null != type) {
+                //分桶:DISTRIBUTED BY HASH(`id`) BUCKETS 1 或 DISTRIBUTED BY RANDOM BUCKETS AUTO
+                Matcher dm = Pattern.compile("DISTRIBUTED\\s+BY\\s+(HASH|RANDOM)\\s*(?:\\(([^)]*)\\))?\\s*(?:BUCKETS\\s+(AUTO|\\d+))?", Pattern.CASE_INSENSITIVE).matcher(txt);
+                if(dm.find()) {
                     Table.Distribution distribution = new Table.Distribution();
                     meta.setDistribution(distribution);
-                    type = type.trim();
-                    Table.Distribution.TYPE ty = Table.Distribution.TYPE.valueOf(type.toUpperCase());
-                    distribution.setType(ty);
-                    String[] columns = RegularUtil.cut(true, txt,  "DISTRIBUTED BY", "(", ")").split(",");
-                    for(String column:columns) {
-                        distribution.addColumn(column.replace("`", "").trim());
+                    //分桶方式
+                    if("HASH".equalsIgnoreCase(dm.group(1))) {
+                        distribution.setType(Table.Distribution.TYPE.HASH);
+                        //分桶依据列
+                        String cols = dm.group(2);
+                        if(null != cols) {
+                            for(String column:cols.split(",")) {
+                                column = column.replace("`", "").trim();
+                                if(BasicUtil.isNotEmpty(column)) {
+                                    distribution.addColumn(column);
+                                }
+                            }
+                        }
+                    }else{
+                        distribution.setType(Table.Distribution.TYPE.RANDOM);
                     }
-                    if(ty == Table.Distribution.TYPE.HASH) {
-                        String buckets = RegularUtil.cut(true, txt,  "DISTRIBUTED BY", "BUCKETS", " ", "\n");
-                        if(null != buckets) {
-                            distribution.setBuckets(BasicUtil.parseInt(buckets.trim(), -1));
+                    //分桶数量:BUCKETS AUTO 或 BUCKETS N
+                    String buckets = dm.group(3);
+                    if(null != buckets) {
+                        if(buckets.equalsIgnoreCase("AUTO")) {
+                            distribution.setAutoBucket(true);
+                        }else{
+                            int n = BasicUtil.parseInt(buckets, -1);
+                            if(n > 0) {
+                                distribution.setBuckets(n);
+                            }
                         }
                     }
                 }
@@ -2086,6 +2101,15 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
                     }
                     keys.add(key);
                 }
+                //Doris主键模型:PRIMARY KEY(id) 与UNIQUE KEY等分开存储,不属于Table.Key.TYPE
+                if(txt.contains("PRIMARY KEY")){
+                    PrimaryKey pk = new PrimaryKey();
+                    String[] columns = RegularUtil.cut(true, txt,  "PRIMARY KEY", "(", ")").split(",");
+                    for(String column:columns) {
+                        pk.addColumn(new Column(column.replace("`", "").trim()));
+                    }
+                    meta.setPrimaryKey(pk);
+                }
                 meta.setKeys(keys);
                 //其他属性
                 String engine = RegularUtil.cut(true, txt, "ENGINE=", "\n");
@@ -2094,12 +2118,44 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
                 }
                 String ps = RegularUtil.cut(true, txt,  "PROPERTIES (", ");");
                 if(null != ps) {
-                    String[] lines = ps.trim().split("\n");
-                    for(String line:lines){
-                        String[] kv = line.split("=");
-                        if(kv.length == 2) {
-                            String k = kv[0].trim().replace("\"", "");
-                            String v = kv[1].trim().replace("\"", "");
+                    ps = ps.trim();
+                    //按引号外的逗号拆分属性项(支持多行/单行写法,值中如bloom_filter_columns="k1,k2"的逗号不拆分)
+                    List<String> items = new ArrayList<>();
+                    StringBuilder item = new StringBuilder();
+                    boolean inQuote = false;
+                    char quote = 0;
+                    for(int i=0; i<ps.length(); i++) {
+                        char c = ps.charAt(i);
+                        if(inQuote) {
+                            item.append(c);
+                            if(c == quote) {
+                                inQuote = false;
+                            }
+                        }else{
+                            if(c == '"' || c == '\'') {
+                                inQuote = true;
+                                quote = c;
+                                item.append(c);
+                            }else if(c == ',') {
+                                items.add(item.toString());
+                                item.setLength(0);
+                            }else{
+                                item.append(c);
+                            }
+                        }
+                    }
+                    if(item.length() > 0) {
+                        items.add(item.toString());
+                    }
+                    //按第一个=拆分key/value(值中可能含=)
+                    for(String prop:items) {
+                        int idx = prop.indexOf("=");
+                        if(idx < 0) {
+                            continue;
+                        }
+                        String k = prop.substring(0, idx).trim().replace("\"", "").replace("'", "");
+                        String v = prop.substring(idx+1).trim().replace("\"", "").replace("'", "");
+                        if(BasicUtil.isNotEmpty(k)) {
                             meta.setProperty(k, v);
                         }
                     }
@@ -2440,9 +2496,54 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
      * @return tables
      * @throws Exception 异常
      */
+    /**
+     * partition table[结果集封装]<br/>
+     * 重写父类解析:PARTITION BY 后无括号时cut会截取后面整段导致valueOf抛异常(issue #66同模式)<br/>
+     * 只取PARTITION BY后第一个token作为分区类型,兼容HASH分区后面的PARTITIONS n<br/>
+     * Doris语法:PARTITION BY RANGE(col) / LIST(col) / HASH(col) PARTITIONS n
+     * @param runtime 运行环境主要包含驱动适配器 数据源或客户端
+     * @param index 第几条SQL 对照 buildSelectMasterTablesRun返回顺序
+     * @param create 上一步没有查到的,这一步是否需要新创建
+     * @param meta 上一步查询结果
+     * @param table 表
+     * @param row 查询结果集
+     * @return tables
+     * @throws Exception 异常
+     */
     @Override
     public Table.Partition init(DataRuntime runtime, int index, boolean create, Table.Partition meta, Table table, DataRow row) throws Exception {
-        return super.init(runtime, index, create, meta, table, row);
+        if(index == 0) {
+            String txt = row.getString("Create Table");
+            if(null != txt) {
+                //PARTITION BY HASH (`ID`) PARTITIONS 100 或 PARTITION BY RANGE(`dt`)
+                Matcher pm = Pattern.compile("PARTITION\\s+BY\\s+(RANGE|LIST|HASH)\\s*(?:\\(([^)]*)\\))?(?:\\s+PARTITIONS\\s+(\\d+))?", Pattern.CASE_INSENSITIVE).matcher(txt);
+                if(pm.find()) {
+                    meta = new Table.Partition();
+                    //分区方式:只取第一个token
+                    String ty = pm.group(1).toUpperCase();
+                    meta.setType(Table.Partition.TYPE.valueOf(ty));
+                    //分区依据列
+                    String cols = pm.group(2);
+                    if(null != cols) {
+                        for(String column:cols.split(",")) {
+                            column = column.replace("`", "").trim();
+                            if(BasicUtil.isNotEmpty(column)) {
+                                meta.addColumn(column);
+                            }
+                        }
+                    }
+                    //HASH分区数
+                    String partitions = pm.group(3);
+                    if(null != partitions) {
+                        int n = BasicUtil.parseInt(partitions, -1);
+                        if(n > 0) {
+                            meta.setModulus(n);
+                        }
+                    }
+                }
+            }
+        }
+        return meta;
     }
 
     /**
@@ -3084,14 +3185,46 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
      * @param query 查询条件 根据metadata属性
      * @return runs
      */
+    /**
+     * index[命令合成]<br/>
+     * 查询表上的索引<br/>
+     * Doris的INFORMATION_SCHEMA.STATISTICS仅作MySQL兼容,官方文档明确其为空表(always empty),改用SHOW INDEX查询
+     * @param runtime 运行环境主要包含驱动适配器 数据源或客户端
+     * @param query 查询条件 根据metadata属性
+     * @return runs
+     */
     @Override
     public List<Run> buildSelectIndexesRun(DataRuntime runtime, boolean greedy, Index query) {
-        return super.buildSelectIndexesRun(runtime, greedy, query);
+        List<Run> runs = new ArrayList<>();
+        Run run = new SimpleRun(runtime);
+        runs.add(run);
+        StringBuilder builder = run.getBuilder();
+        builder.append("SHOW INDEX FROM ");
+        name(runtime, builder, query);
+        return runs;
     }
 
+    /**
+     * index[命令合成]<br/>
+     * 查询表上的索引(每表一条SHOW INDEX)<br/>
+     * Doris的INFORMATION_SCHEMA.STATISTICS仅作MySQL兼容,官方文档明确其为空表(always empty),改用SHOW INDEX查询
+     * @param runtime 运行环境主要包含驱动适配器 数据源或客户端
+     * @param tables 表
+     * @return runs
+     */
     @Override
     public List<Run> buildSelectIndexesRun(DataRuntime runtime, boolean greedy,  Collection<? extends Table> tables) {
-        return super.buildSelectIndexesRun(runtime, greedy, tables);
+        List<Run> runs = new ArrayList<>();
+        if(null != tables) {
+            for(Table table:tables) {
+                Run run = new SimpleRun(runtime);
+                runs.add(run);
+                StringBuilder builder = run.getBuilder();
+                builder.append("SHOW INDEX FROM ");
+                name(runtime, builder, table);
+            }
+        }
+        return runs;
     }
 
     /**
@@ -3118,7 +3251,7 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
      */
     @Override
     public <T extends Index> LinkedHashMap<String, T> indexes(DataRuntime runtime, int index, boolean create, LinkedHashMap<String, T> previous, Index query, DataSet<DataRow> set) throws Exception {
-        return super.indexes(runtime, index, create, previous, query, set);
+        return super.indexes(runtime, index, create, previous, query, convertShowIndex(set));
     }
 
     /**
@@ -3135,7 +3268,42 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
      */
     @Override
     public <T extends Index> List<T> indexes(DataRuntime runtime, int index, boolean create, List<T> previous, Index query, DataSet<DataRow> set) throws Exception {
-        return super.indexes(runtime, index, create, previous, query, set);
+        return super.indexes(runtime, index, create, previous, query, convertShowIndex(set));
+    }
+
+    /**
+     * SHOW INDEX输出列与INFORMATION_SCHEMA.STATISTICS列名不同,统一转换后复用父类封装<br/>
+     * Table->TABLE_NAME, Key_name->INDEX_NAME, Column_name->COLUMN_NAME, Seq_in_index->SEQ_IN_INDEX,
+     * Collation->COLLATION, Non_unique->NON_UNIQUE, Index_type->INDEX_TYPE, Index_comment->INDEX_COMMENT
+     * @param set SHOW INDEX 查询结果
+     * @return 转换后的结果集
+     */
+    protected DataSet<DataRow> convertShowIndex(DataSet<DataRow> set) {
+        if(null == set || set.isEmpty()) {
+            return set;
+        }
+        LinkedHashMap<String, String> names = new LinkedHashMap<>();
+        names.put("TABLE", "TABLE_NAME");
+        names.put("KEY_NAME", "INDEX_NAME");
+        names.put("COLUMN_NAME", "COLUMN_NAME");
+        names.put("SEQ_IN_INDEX", "SEQ_IN_INDEX");
+        names.put("COLLATION", "COLLATION");
+        names.put("NON_UNIQUE", "NON_UNIQUE");
+        names.put("INDEX_TYPE", "INDEX_TYPE");
+        names.put("INDEX_COMMENT", "INDEX_COMMENT");
+        DataSet<DataRow> result = new DataSet<>();
+        for(DataRow row:set) {
+            DataRow nrow = result.add();
+            for(String head:set.getHead()) {
+                String key = head.toUpperCase().trim();
+                String target = names.get(key);
+                if(null == target) {
+                    target = key;
+                }
+                nrow.put(target, row.get(head));
+            }
+        }
+        return result;
     }
 
     /**
@@ -4809,9 +4977,16 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
      */
     @Override
     public StringBuilder keys(DataRuntime runtime, StringBuilder builder, Table meta) {
+        //Doris主键模型:PRIMARY KEY(cols)
+        PrimaryKey pk = meta.getPrimaryKey();
+        if(null != pk && null != pk.getColumns() && !pk.getColumns().isEmpty()) {
+            builder.append("\n PRIMARY KEY(");
+            delimiter(builder, Column.names(pk.getColumns()));
+            builder.append(")");
+        }
         List<Table.Key> keys = meta.getKeys();
         if(null != keys) {
-            boolean kfirst = true;
+            boolean kfirst = null == pk;
             for(Table.Key key:keys) {
                 Table.Key.TYPE type = key.getType();
                 LinkedHashMap<String, Column> columns = key.getColumns();
@@ -4848,17 +5023,16 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
                 LinkedHashMap<String, Column> columns = distribution.getColumns();
                 if(null != columns && !columns.isEmpty()) {
                     //分桶相关列
-                    boolean first = true;
                     builder.append("(");
                     delimiter(builder, Column.names(columns));
                     builder.append(")");
-                    //分桶数量
-                    int buckets = distribution.getBuckets();
-                    if(buckets > 0) {
-                        builder.append(" BUCKETS ").append(buckets);
-                    }else if(distribution.isAutoBucket()) {
-                        builder.append(" BUCKETS AUTO");
-                    }
+                }
+                //分桶数量(RANDOM无分桶列也需要生成)
+                int buckets = distribution.getBuckets();
+                if(buckets > 0) {
+                    builder.append(" BUCKETS ").append(buckets);
+                }else if(distribution.isAutoBucket()) {
+                    builder.append(" BUCKETS AUTO");
                 }
             }
         }
@@ -5040,11 +5214,13 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
                         lfirst = false;
                         Object v = less.get(column.getName().toUpperCase());
                         boolean number = BasicUtil.isNumber(v);
-                        if(!number) {
+                        //MAXVALUE表示上界,不加引号:Doris语法 VALUES LESS THAN MAXVALUE
+                        boolean maxvalue = BasicUtil.equalsIgnoreCase(v, "MAXVALUE");
+                        if(!number && !maxvalue) {
                             builder.append("'");
                         }
                         builder.append(v);
-                        if(!number) {
+                        if(!number && !maxvalue) {
                             builder.append("'");
                         }
                     }
