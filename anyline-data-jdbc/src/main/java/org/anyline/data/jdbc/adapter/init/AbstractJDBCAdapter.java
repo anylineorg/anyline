@@ -3854,10 +3854,12 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
         }
         //默认值约束
         meta.setDefaultConstraint(row.getString("DEFAULT_CONSTRAINT"));
-        if(null == meta.getAutoIncrement()) {
+        //通用键只在结果集真实存在时消费: 缺键时 getString 返回""(IS_RETURN_EMPTY_STRING_REPLACE_NULL)
+        //parseBoolean("") 恒 false, 会把 autoIncrement 误置 false 挡住后续 CHECK 匹配(如 Oracle IDENTITY_COLUMN)
+        if(null == meta.getAutoIncrement() && row.containsKey("IS_AUTOINCREMENT")) {
             meta.autoIncrement(row.getBoolean("IS_AUTOINCREMENT", null));
         }
-        if(null == meta.getAutoIncrement()) {
+        if(null == meta.getAutoIncrement() && row.containsKey("IDENTITY")) {
             meta.autoIncrement(row.getBoolean("IDENTITY", null));
         }
         if(null == meta.getAutoIncrement()) {

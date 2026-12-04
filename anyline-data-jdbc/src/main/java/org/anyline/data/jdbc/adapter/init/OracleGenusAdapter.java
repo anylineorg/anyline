@@ -475,6 +475,12 @@ public abstract class OracleGenusAdapter extends AbstractJDBCAdapter {
                 pks = new String[]{pk};
             }else{
                 pks = null;
+                //官方JDBC: RETURN_GENERATED_KEYS 形式返回 ROWID 伪列而非主键, 指定列名(prepareStatement(cmd,pks))才走 RETURNING
+                //拿不到主键列名时关闭 keyHolder, 避免把 ROWID 回填成实体主键
+                if(null == configs) {
+                    configs = new DefaultConfigStore();
+                }
+                configs.supportKeyHolder(false);
             }
             cnt = super.insert(runtime, random, data, configs, run, pks);
         }
@@ -1183,7 +1189,10 @@ public abstract class OracleGenusAdapter extends AbstractJDBCAdapter {
     public Run buildSelectLengthRun(DataRuntime runtime, String cn, ConfigStore configs) {
         Run run = new SimpleRun(runtime);
         StringBuilder builder = run.getBuilder();
-        builder.append("SELECT LENGTHB('").append(cn).append("') AS CNT FROM DUAL");
+        //Oracle官方: LENGTHB(str) 返回字节长度
+        //占位符绑定, 避免值含单引号破坏SQL(原实现直接拼串)
+        builder.append("SELECT LENGTHB(?) AS CNT FROM DUAL");
+        run.addValue(new RunValue("CNT", cn));
         return run;
     }
     /* *****************************************************************************************************************
@@ -2221,6 +2230,8 @@ public abstract class OracleGenusAdapter extends AbstractJDBCAdapter {
         builder.append("SELECT * FROM ALL_TAB_COMMENTS M");
         configs.and("M." + refer.map(Table.FIELD_SCHEMA), query.getSchemaName());
         configs.and(Compare.LIKE_SIMPLE,"M.TABLE_NAME", query.getName());
+        //ALL_TAB_COMMENTS 同时含 TABLE/VIEW 行, 同名表与视图会重复返回
+        configs.and("M.TABLE_TYPE", "TABLE");
         return runs;
     }
 
@@ -2477,7 +2488,8 @@ public abstract class OracleGenusAdapter extends AbstractJDBCAdapter {
         }
         for(DataRow row:set) {
             String name = row.getString("TABLE_NAME");
-            String schemaName = row.getString("TABLE_SCHEMA");
+            //buildSelectTablesRun 产出的是 OWNER(原读 TABLE_SCHEMA 恒空)
+            String schemaName = row.getString("OWNER");
             T view = previous.get(name.toUpperCase());
             if(null == view) {
                 view = (T)new View();
@@ -2880,13 +2892,13 @@ public abstract class OracleGenusAdapter extends AbstractJDBCAdapter {
     protected Run buildSelectColumnsBody(DataRuntime runtime,  ConfigStore configs) {
         Run run = new SimpleRun(runtime, configs);
         StringBuilder builder = run.getBuilder();
-        builder.append("SELECT M.*, F.COMMENTS AS COLUMN_COMMENT , FP.CONSTRAINT_TYPE\n" +
+        builder.append("SELECT M.*, F.COMMENTS AS COLUMN_COMMENT , FP.CONSTRAINT_TYPE AS IS_PRIMARY\n" +
             "FROM ALL_TAB_COLUMNS M \n" +
             "LEFT JOIN ALL_COL_COMMENTS F ON M.TABLE_NAME = F.TABLE_NAME AND M.COLUMN_NAME = F.COLUMN_NAME AND M.OWNER = F.OWNER\n" +
-            //主键
+            //主键(约束名只在 OWNER 内唯一, 子查询须带 OWNER/TABLE_NAME 连接)
             "LEFT JOIN (\n" +
             "\tSELECT P.*, PC.COLUMN_NAME FROM ALL_CONSTRAINTS P, ALL_CONS_COLUMNS PC \n" +
-            "\tWHERE P.CONSTRAINT_NAME = PC.CONSTRAINT_NAME  AND P.CONSTRAINT_TYPE = 'P'\n" +
+            "\tWHERE P.CONSTRAINT_NAME = PC.CONSTRAINT_NAME AND P.OWNER = PC.OWNER AND P.TABLE_NAME = PC.TABLE_NAME AND P.CONSTRAINT_TYPE = 'P'\n" +
             ")   FP ON M.OWNER = FP.OWNER AND M.TABLE_NAME = FP.TABLE_NAME AND M.COLUMN_NAME = FP.COLUMN_NAME");
         return run;
     }
@@ -2911,6 +2923,9 @@ public abstract class OracleGenusAdapter extends AbstractJDBCAdapter {
         refer.map(Column.FIELD_DEFAULT_VALUE, "DATA_DEFAULT");
         refer.map(Column.FIELD_PRIMARY_CHECK, "IS_PRIMARY");
         refer.map(Column.FIELD_PRIMARY_CHECK_VALUE, "P");
+        //Oracle 12c+ IDENTITY 自增列(ALL_TAB_COLUMNS.IDENTITY_COLUMN, 12.1='Y' 12.2起='YES', 用正则兼容)
+        refer.map(Column.FIELD_AUTO_INCREMENT_CHECK, "IDENTITY_COLUMN");
+        refer.map(Column.FIELD_AUTO_INCREMENT_CHECK_VALUE, "Y(ES)?");
         return refer;
     }
 
@@ -3112,11 +3127,14 @@ public abstract class OracleGenusAdapter extends AbstractJDBCAdapter {
         runs.add(run);
         StringBuilder builder = run.getBuilder();
         ConfigStore configs = run.getConfigs();
+        //约束名只在 OWNER 内唯一, 须加 OWNER 连接(跨 schema 同名约束会串行)
         builder.append("SELECT COL.* FROM ALL_CONSTRAINTS CON, ALL_CONS_COLUMNS COL\n");
-        builder.append("WHERE CON.CONSTRAINT_NAME = COL.CONSTRAINT_NAME\n");
+        builder.append("WHERE CON.CONSTRAINT_NAME = COL.CONSTRAINT_NAME AND CON.OWNER = COL.OWNER\n");
         builder.append("AND CON.CONSTRAINT_TYPE = 'P'\n");
         configs.and(Compare.LIKE_SIMPLE, "COL.TABLE_NAME", query.getTableName());
         configs.and("COL.OWNER", query.getSchemaName());
+        configs.and(Compare.LIKE_SIMPLE, "CON.TABLE_NAME", query.getTableName());
+        configs.and("CON.OWNER", query.getSchemaName());
         return runs;
     }
 
@@ -3211,11 +3229,14 @@ public abstract class OracleGenusAdapter extends AbstractJDBCAdapter {
         runs.add(run);
         StringBuilder builder = run.getBuilder();
         ConfigStore configs = run.getConfigs();
-        builder.append("SELECT UC.CONSTRAINT_NAME, UC.TABLE_NAME, KCU.COLUMN_NAME, UC.R_CONSTRAINT_NAME, RC.TABLE_NAME AS REFERENCED_TABLE_NAME, RCC.COLUMN_NAME AS REFERENCED_COLUMN_NAME, RCC.POSITION AS ORDINAL_POSITION\n");
+        //官方: ALL_CONSTRAINTS.CONSTRAINT_TYPE 外键必须限定'R'; 约束名只在 OWNER 内唯一, 各 JOIN 须带 OWNER
+        //本表 schema=UC.OWNER, 引用表 schema=RC.OWNER(原 SELECT 未产出, 映射REFERENCED_SCHEMA_NAME 语义错且恒空)
+        builder.append("SELECT UC.CONSTRAINT_NAME, UC.TABLE_NAME, UC.OWNER AS SCHEMA_NAME, KCU.COLUMN_NAME, UC.R_CONSTRAINT_NAME, RC.TABLE_NAME AS REFERENCED_TABLE_NAME, RC.OWNER AS REFERENCED_SCHEMA_NAME, RCC.COLUMN_NAME AS REFERENCED_COLUMN_NAME, RCC.POSITION AS ORDINAL_POSITION\n");
         builder.append("FROM ALL_CONSTRAINTS UC \n");
-        builder.append("JOIN ALL_CONS_COLUMNS KCU ON UC.CONSTRAINT_NAME = KCU.CONSTRAINT_NAME \n");
-        builder.append("JOIN ALL_CONSTRAINTS RC ON UC.R_CONSTRAINT_NAME = RC.CONSTRAINT_NAME \n");
-        builder.append("JOIN ALL_CONS_COLUMNS RCC ON RC.CONSTRAINT_NAME = RCC.CONSTRAINT_NAME AND KCU.POSITION = RCC.POSITION");
+        builder.append("JOIN ALL_CONS_COLUMNS KCU ON UC.CONSTRAINT_NAME = KCU.CONSTRAINT_NAME AND UC.OWNER = KCU.OWNER \n");
+        builder.append("JOIN ALL_CONSTRAINTS RC ON UC.R_CONSTRAINT_NAME = RC.CONSTRAINT_NAME AND UC.OWNER = RC.OWNER \n");
+        builder.append("JOIN ALL_CONS_COLUMNS RCC ON RC.CONSTRAINT_NAME = RCC.CONSTRAINT_NAME AND RC.OWNER = RCC.OWNER AND KCU.POSITION = RCC.POSITION\n");
+        builder.append("WHERE UC.CONSTRAINT_TYPE = 'R'\n");
         configs.and("UC.OWNER", query.getSchemaName());
         configs.and(Compare.LIKE_SIMPLE, "UC.TABLE_NAME", query.getTableName());
         return runs;
@@ -3231,11 +3252,12 @@ public abstract class OracleGenusAdapter extends AbstractJDBCAdapter {
         MetadataFieldRefer refer = new MetadataFieldRefer(ForeignKey.class);
         refer.map(ForeignKey.FIELD_NAME, "CONSTRAINT_NAME");
         refer.map(ForeignKey.FIELD_CATALOG, "");
-        refer.map(ForeignKey.FIELD_SCHEMA, "REFERENCED_SCHEMA_NAME");
+        //本表 schema(UC.OWNER), 原映射 REFERENCED_SCHEMA_NAME 语义错(引用表schema)
+        refer.map(ForeignKey.FIELD_SCHEMA, "SCHEMA_NAME");
         refer.map(ForeignKey.FIELD_TABLE, "TABLE_NAME");
         refer.map(ForeignKey.FIELD_COLUMN, "COLUMN_NAME");
         refer.map(ForeignKey.FIELD_COLUMN_POSITION, "ORDINAL_POSITION");
-        refer.map(ForeignKey.FIELD_REFERENCE_CATALOG, "REFERENCED_CATALOG_NAME");
+        refer.map(ForeignKey.FIELD_REFERENCE_CATALOG, "");
         refer.map(ForeignKey.FIELD_REFERENCE_SCHEMA, "REFERENCED_SCHEMA_NAME");
         refer.map(ForeignKey.FIELD_REFERENCE_TABLE, "REFERENCED_TABLE_NAME");
         refer.map(ForeignKey.FIELD_REFERENCE_COLUMN, "REFERENCED_COLUMN_NAME");
@@ -3696,16 +3718,27 @@ public abstract class OracleGenusAdapter extends AbstractJDBCAdapter {
             tab.setSchema(row.getString("TABLE_OWNER"));
             trigger.setTable(tab);
             try{
-                boolean each = false;
-                //TRIGGER_NAME AFTER INSERT ON TABLE_NAME FOR EACH ROW
-                String des = row.getStringNvl("DESCRIPTION").toUpperCase();
-                if(des.contains("ROW")) {
-                    each = true;
+                //官方: TRIGGER_TYPE 形如 BEFORE STATEMENT/AFTER EACH ROW/INSTEAD OF, TRIGGERING_EVENT 形如 INSERT OR UPDATE
+                String type = row.getStringNvl("TRIGGER_TYPE").toUpperCase();
+                String ev = row.getStringNvl("TRIGGERING_EVENT").toUpperCase();
+                if(type.contains("ROW")) {
+                    trigger.setEach(true);
+                }else{
+                    trigger.setEach(false);
                 }
-                trigger.setEach(each);
-                String[] tmps = des.split(" ");
-                trigger.setTime(Trigger.TIME.valueOf(tmps[1]));
-                trigger.addEvent(Trigger.EVENT.valueOf(tmps[2]));
+                if(type.startsWith("BEFORE")) {
+                    trigger.setTime(Trigger.TIME.BEFORE);
+                }else if(type.startsWith("AFTER")) {
+                    trigger.setTime(Trigger.TIME.AFTER);
+                }else{
+                    trigger.setTime(Trigger.TIME.INSTEAD);
+                }
+                //多事件用 OR 分隔(原解析 DESCRIPTION 只取第一个事件, INSTEAD OF 场景直接抛异常)
+                for(String e:ev.split(" OR ")) {
+                    if(BasicUtil.isNotEmpty(e.trim())) {
+                        trigger.addEvent(Trigger.EVENT.valueOf(e.trim()));
+                    }
+                }
             }catch (Exception e) {
                 log.error("封装trigger 异常:", e);
             }
@@ -4990,7 +5023,8 @@ public abstract class OracleGenusAdapter extends AbstractJDBCAdapter {
             StringBuilder builder = run.getBuilder();
             builder.append(" COMMENT ON TABLE ");
             name(runtime, builder, meta);
-            builder.append("  IS '").append(meta.getComment()).append("'");
+            //注释值转义单引号(官方字符串字面量内 ' 须写成 '')
+            builder.append("  IS '").append(meta.getComment().replace("'", "''")).append("'");
         }
         return runs;
     }
@@ -5101,10 +5135,7 @@ public abstract class OracleGenusAdapter extends AbstractJDBCAdapter {
                     builder.append(", ");
                 }
                 delimiter(builder, pk.getName());
-                String order = pk.getOrder();
-                if(null != order) {
-                    builder.append(" ").append(order);
-                }
+                //官方 out_of_line_constraint 列清单不接受 ASC/DESC(降序须走 USING INDEX)
                 first = false;
             }
             builder.append(")");
@@ -5163,7 +5194,23 @@ public abstract class OracleGenusAdapter extends AbstractJDBCAdapter {
      */
     @Override
     public StringBuilder partitionBy(DataRuntime runtime, StringBuilder builder, Table meta) throws Exception {
-        return super.partitionBy(runtime, builder, meta);
+        //官方: CREATE TABLE ... ) PARTITION BY RANGE|LIST|HASH (cols) [PARTITIONS n] (分区清单由 partitionFor 追加)
+        Table.Partition partition = meta.getPartition();
+        if(null == partition) {
+            return builder;
+        }
+        Table.Partition.TYPE type = partition.getType();
+        if(null == type) {
+            return builder;
+        }
+        LinkedHashMap<String, Column> columns = partition.getColumns();
+        if(null == columns || columns.isEmpty()) {
+            return builder;
+        }
+        builder.append("\nPARTITION BY ").append(type).append("(");
+        delimiter(builder, Column.names(columns));
+        builder.append(")");
+        return builder;
     }
 
     /**
@@ -7690,8 +7737,9 @@ public abstract class OracleGenusAdapter extends AbstractJDBCAdapter {
         Long start = meta.getStart();
         if(null != start){
             builder.append(" START WITH ").append(start);
-            builder.append(" INCREMENT BY ").append(meta.getIncrement());
         }
+        //INCREMENT BY 独立输出(原实现只在设了 START WITH 时才输出)
+        builder.append(" INCREMENT BY ").append(meta.getIncrement());
         Long max = meta.getMax();
         if(null != max){
             builder.append(" MAXVALUE ").append(max);
@@ -7705,8 +7753,13 @@ public abstract class OracleGenusAdapter extends AbstractJDBCAdapter {
             builder.append(" CYCLE");
         }
         Integer cache = meta.getCache();
-        if(null != cache && cache > 0){
-            builder.append(" CACHE ").append(cache);
+        if(null != cache){
+            if(cache > 0) {
+                builder.append(" CACHE ").append(cache);
+            }else{
+                //官方默认 CACHE 20, 只有显式输出 NOCACHE 才能表达不缓存
+                builder.append(" NOCACHE");
+            }
         }
         return runs;
     }
@@ -7745,7 +7798,21 @@ public abstract class OracleGenusAdapter extends AbstractJDBCAdapter {
      */
     @Override
     public List<Run> buildRenameRun(DataRuntime runtime, Sequence meta) throws Exception {
-        return super.buildRenameRun(runtime, meta);
+        //官方 ALTER SEQUENCE 无 RENAME 子句, 重命名只能 DROP 后重建(当前值不保留)
+        List<Run> runs = new ArrayList<>();
+        Sequence update = meta.getUpdate();
+        if(null != update) {
+            Sequence create = new Sequence(update.getName());
+            create.setStart(meta.getStart());
+            create.setIncrement(meta.getIncrement());
+            create.setMax(meta.getMax());
+            create.setMin(meta.getMin());
+            create.setCycle(meta.getCycle());
+            create.setCache(meta.getCache());
+            runs.addAll(buildDropRun(runtime, meta));
+            runs.addAll(buildCreateRun(runtime, create));
+        }
+        return runs;
     }
 
     /* *****************************************************************************************************************
@@ -8460,9 +8527,13 @@ public abstract class OracleGenusAdapter extends AbstractJDBCAdapter {
      * @return String
      */
     public String value(DataRuntime runtime, Column column, SQL_BUILD_IN_VALUE value) {
-        if(value == SQL_BUILD_IN_VALUE.CURRENT_DATETIME
-            || value == SQL_BUILD_IN_VALUE.CURRENT_TIMESTAMP) {
+        if(value == SQL_BUILD_IN_VALUE.CURRENT_DATETIME) {
+            //SYSDATE 返回 DATE 秒级精度
             return "sysdate";
+        }
+        if(value == SQL_BUILD_IN_VALUE.CURRENT_TIMESTAMP) {
+            //TIMESTAMP 语义用 SYSTIMESTAMP(原实现映射 sysdate 丢失小数秒与时区)
+            return "SYSTIMESTAMP";
         }
         if(value == SQL_BUILD_IN_VALUE.CURRENT_DATE) {
             return "CURRENT_DATE";
