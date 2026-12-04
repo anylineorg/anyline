@@ -1248,7 +1248,8 @@ public class DMAdapter extends OracleGenusAdapter implements JDBCAdapter {
 	@Override
 	public MetadataFieldRefer initDatabaseFieldRefer() {
 		MetadataFieldRefer refer = new MetadataFieldRefer(Database.class);
-		refer.map(Database.FIELD_NAME, "DATABASE");
+		//对照 buildSelectDatabasesRun 产出别名 database_name(原映射 DATABASE 取不到, 库名恒空)
+		refer.map(Database.FIELD_NAME, "DATABASE_NAME");
 		refer.map(Database.FIELD_USER, "user_name");
 		return refer;
 	}
@@ -2277,14 +2278,15 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		StringBuilder builder = run.getBuilder();
 		builder.append("SELECT M.*, F.COMMENTS AS COLUMN_COMMENT, C.INFO1, C.INFO2,FP.CONSTRAINT_TYPE AS IS_PRIMARY\n" +
 			"FROM ALL_TAB_COLUMNS M \n" +
-			//自增
+			//自增(SYSCOLUMNS.INFO2=1 表示 IDENTITY, 实测 DM8)
 			"LEFT JOIN ALL_COL_COMMENTS F ON M.TABLE_NAME = F.TABLE_NAME AND M.COLUMN_NAME = F.COLUMN_NAME AND M.OWNER = F.SCHEMA_NAME\n" + //column.owner 对 comment.schema
-			"LEFT JOIN all_objects O ON M.TABLE_NAME = O.OBJECT_NAME  AND O.OBJECT_TYPE = 'TABLE'\n" +  //管理员可用 dba_objects 需要AND M.OWNER = O.OWNER 条件
-			//主键
+			//管理员可用 dba_objects 需要AND M.OWNER = O.OWNER 条件
+			"LEFT JOIN all_objects O ON M.TABLE_NAME = O.OBJECT_NAME AND M.OWNER = O.OWNER AND O.OBJECT_TYPE = 'TABLE'\n" +
+			//主键(约束名只在 OWNER 内唯一, 子查询须带 OWNER/TABLE_NAME 连接)
 			"LEFT JOIN syscolumns C ON C.ID = O.OBJECT_ID AND C.NAME = M.COLUMN_NAME\n" +
 			"LEFT JOIN (\n" +
 			"\tSELECT P.*, PC.COLUMN_NAME FROM ALL_CONSTRAINTS P, ALL_CONS_COLUMNS PC \n" +
-			"\tWHERE P.CONSTRAINT_NAME = PC.CONSTRAINT_NAME  AND P.CONSTRAINT_TYPE = 'P'\n" +
+			"\tWHERE P.CONSTRAINT_NAME = PC.CONSTRAINT_NAME AND P.OWNER = PC.OWNER AND P.TABLE_NAME = PC.TABLE_NAME AND P.CONSTRAINT_TYPE = 'P'\n" +
 			")   FP ON M.OWNER = FP.OWNER AND M.TABLE_NAME = FP.TABLE_NAME AND M.COLUMN_NAME = FP.COLUMN_NAME\n");
 		//不要从 ALL_COL_COMMENTS 中查
 		configs.and(Compare.LIKE_SIMPLE, "M.TABLE_NAME", query.getTableName());
@@ -2757,7 +2759,8 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		runs.add(run);
 		StringBuilder builder = run.getBuilder();
 		ConfigStore configs = run.getConfigs();
-		builder.append("SELECT M.*, F.COLUMN_NAME, F.COLUMN_POSITION, F.COLUMN_POSITION, F.DESCEND  FROM dba_indexes AS M LEFT JOIN dba_ind_columns AS F ON M.OWNER = F.INDEX_OWNER AND M.INDEX_NAME = F.INDEX_NAME AND M.TABLE_NAME = F.TABLE_NAME\n");
+		//DBA_* 视图需要 DBA 权限, 普通用户查不到自己 schema 的索引, 改用 ALL_*
+		builder.append("SELECT M.*, F.COLUMN_NAME, F.COLUMN_POSITION, F.DESCEND  FROM ALL_INDEXES AS M LEFT JOIN ALL_IND_COLUMNS AS F ON M.OWNER = F.INDEX_OWNER AND M.INDEX_NAME = F.INDEX_NAME AND M.TABLE_NAME = F.TABLE_NAME\n");
 		String schemaName = query.getSchemaName();
 		String tableName = query.getTableName();
 		configs.and("M.OWNER", schemaName);
@@ -2778,7 +2781,8 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		runs.add(run);
 		StringBuilder builder = run.getBuilder();
 		ConfigStore configs = run.getConfigs();
-		builder.append("SELECT M.*, F.COLUMN_NAME, F.COLUMN_POSITION, F.COLUMN_POSITION, F.DESCEND  FROM dba_indexes AS M LEFT JOIN dba_ind_columns AS F ON M.OWNER = F.INDEX_OWNER AND M.INDEX_NAME = F.INDEX_NAME AND M.TABLE_NAME = F.TABLE_NAME");
+		//DBA_* 视图需要 DBA 权限, 改用 ALL_*
+		builder.append("SELECT M.*, F.COLUMN_NAME, F.COLUMN_POSITION, F.DESCEND  FROM ALL_INDEXES AS M LEFT JOIN ALL_IND_COLUMNS AS F ON M.OWNER = F.INDEX_OWNER AND M.INDEX_NAME = F.INDEX_NAME AND M.TABLE_NAME = F.TABLE_NAME");
 		String schema = table.getSchemaName();
 		configs.and("M.OWNER", schema);
 		List<String> names = Table.names(tables);
@@ -3044,7 +3048,47 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	 * @throws Exception 异常
 	 */
 	public <T extends Trigger> LinkedHashMap<String, T> triggers(DataRuntime runtime, int index, boolean create, LinkedHashMap<String, T> previous, Trigger query, DataSet<DataRow> set) throws Exception {
-		return super.triggers(runtime, index, create, previous, query, set);
+		//DM8 与 Oracle 字典不同: 没有 TRIGGER_TYPE, 时机在 TRIGGERING_TYPE(实测形如 BEFORE ROW/AFTER ROW)
+		if(null == previous) {
+			previous = new LinkedHashMap<>();
+		}
+		for(DataRow row:set) {
+			String name = row.getString("TRIGGER_NAME");
+			T trigger = previous.get(name.toUpperCase());
+			if(null == trigger) {
+				trigger = (T)new Trigger();
+			}
+			trigger.setName(name);
+			Table tab = new Table(row.getString("TABLE_NAME"));
+			tab.setSchema(row.getString("TABLE_OWNER"));
+			trigger.setTable(tab);
+			try{
+				//官方: TRIGGERING_TYPE 形如 BEFORE ROW/AFTER STATEMENT/INSTEAD OF ROW, TRIGGERING_EVENT 形如 INSERT OR UPDATE
+				String type = row.getStringNvl("TRIGGERING_TYPE").toUpperCase();
+				String ev = row.getStringNvl("TRIGGERING_EVENT").toUpperCase();
+				if(type.contains("ROW")) {
+					trigger.setEach(true);
+				}else{
+					trigger.setEach(false);
+				}
+				if(type.startsWith("BEFORE")) {
+					trigger.setTime(Trigger.TIME.BEFORE);
+				}else if(type.startsWith("AFTER")) {
+					trigger.setTime(Trigger.TIME.AFTER);
+				}else{
+					trigger.setTime(Trigger.TIME.INSTEAD);
+				}
+				for(String e:ev.split(" OR ")) {
+					if(BasicUtil.isNotEmpty(e.trim())) {
+						trigger.addEvent(Trigger.EVENT.valueOf(e.trim()));
+					}
+				}
+			}catch (Exception e) {
+				log.error("封装trigger 异常:", e);
+			}
+			previous.put(name.toUpperCase(), trigger);
+		}
+		return previous;
 	}
 
 	/* *****************************************************************************************************************
