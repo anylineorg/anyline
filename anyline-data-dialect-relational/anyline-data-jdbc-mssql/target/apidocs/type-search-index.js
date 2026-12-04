@@ -1,1 +1,0 @@
-typeSearchIndex = [{"l":"All Classes and Interfaces","u":"allclasses-index.html"},{"p":"org.anyline.data.jdbc.mssql","l":"MSSQL2000Adapter"},{"p":"org.anyline.data.jdbc.mssql","l":"MSSQLAdapter"},{"p":"org.anyline.data.jdbc.mssql","l":"MSSQLTypeMetadataAlias"}];updateSearchResults();
