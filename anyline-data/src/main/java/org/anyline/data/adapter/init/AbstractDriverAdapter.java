@@ -10411,11 +10411,13 @@ public abstract class AbstractDriverAdapter implements DriverAdapter {
 
         meta.setName(name);
         meta.setTable(getString(row, refer, ForeignKey.FIELD_TABLE));
-        meta.setReference(getString(row, refer, ForeignKey.FIELD_REFERENCE_TABLE));
-
+        //行数据带 schema 列时补齐(与 index/constraint 的 init 一致, 原实现漏了 schema 赋值 getSchemaName() 恒空)
+        meta.setSchema(getString(row, refer, ForeignKey.FIELD_SCHEMA));
         Table refTable = new Table(getString(row, refer, ForeignKey.FIELD_REFERENCE_CATALOG),
             getString(row, refer, ForeignKey.FIELD_REFERENCE_SCHEMA),
             getString(row, refer, ForeignKey.FIELD_REFERENCE_TABLE));
+        //引用表带回 catalog/schema(原 setReference(String) 只造了裸名 Table, getReference().getSchemaName() 恒空)
+        meta.setReference(refTable);
         Column reference = new Column(getString(row, refer, ForeignKey.FIELD_REFERENCE_COLUMN));
         reference.setTable(refTable);
         meta.addColumn(new Column(getString(row, refer, ForeignKey.FIELD_COLUMN))

@@ -84,7 +84,8 @@ public abstract class PostgresGenusAdapter extends AbstractJDBCAdapter {
 
     @Override
     public boolean supportCatalog() {
-        return super.supportSchema();
+        //PG 中 catalog 即 database(官方 connect 参数 dbname), 原写法 return super.supportSchema() 系 copy-paste 笔误
+        return true;
     }
 
     @Override
@@ -759,7 +760,9 @@ public abstract class PostgresGenusAdapter extends AbstractJDBCAdapter {
                     builder.append(", ");
                 }
                 first = false;
-                builder.append(key).append("('").append(name).append("') AS ").append(name);
+                //官方: nextval(regclass)/currval(regclass) 序列名占位符绑定, 避免拼串
+                builder.append(key).append("(?) AS ").append(name);
+                run.addValue(new RunValue(name, name));
             }
         }
         return runs;
@@ -1003,9 +1006,11 @@ public abstract class PostgresGenusAdapter extends AbstractJDBCAdapter {
      */
     @Override
     public Run buildSelectLengthRun(DataRuntime runtime, String cn, ConfigStore configs) {
+        //官方: OCTET_LENGTH(text) 占位符绑定, 避免值含单引号破坏SQL(原实现直接拼串)
         Run run = new SimpleRun(runtime);
         StringBuilder builder = run.getBuilder();
-        builder.append("SELECT OCTET_LENGTH('").append(cn).append("') AS CNT");
+        builder.append("SELECT OCTET_LENGTH(?) AS CNT");
+        run.addValue(new RunValue("CNT", cn));
         return run;
     }
     /* *****************************************************************************************************************
@@ -2546,6 +2551,8 @@ public abstract class PostgresGenusAdapter extends AbstractJDBCAdapter {
             .append("LEFT JOIN pg_class AS F ON M.partrelid = F.oid\n")
             .append("LEFT JOIN pg_namespace AS N ON F.relnamespace = N.oid");
         ConfigStore configs = run.getConfigs();
+        //限定 schema(官方 pg_class.relnamespace 区分), 同名表跨 schema 不串数据
+        configs.and("N.nspname", table.getSchemaName());
         configs.and("F.relname", table.getName());
 
         //分区
@@ -2652,14 +2659,18 @@ public abstract class PostgresGenusAdapter extends AbstractJDBCAdapter {
             Table.Partition.Slice slice = new Table.Partition.Slice();
             slice.setName(getString(row, refer, Table.Partition.Slice.FIELD_NAME));
             String fors = getString(row, refer, Table.Partition.Slice.FIELD_FOR);
-            fors = fors.replace("'", "").replace("\"", "");
+            if(null != fors) {
+                fors = fors.replace("'", "").replace("\"", "");
+            }
             Table.Partition.TYPE type = meta.getType();
             if(type == Table.Partition.TYPE.LIST) {
                 //FOR VALUES IN ('FI', 'CO')
-                String vals = RegularUtil.cut(fors, "(", ")");
-                String[] values = vals.split(",");
-                for(String value:values) {
-                    slice.addValue(value.trim());
+                String vals = null == fors ? null : RegularUtil.cut(fors, "(", ")");
+                if(null != vals) {
+                    String[] values = vals.split(",");
+                    for(String value:values) {
+                        slice.addValue(value.trim());
+                    }
                 }
             }else if(type == Table.Partition.TYPE.HASH) {
                 //FOR VALUES WITH (modulus 3, remainder 2)
@@ -2672,11 +2683,17 @@ public abstract class PostgresGenusAdapter extends AbstractJDBCAdapter {
                 slice.setRemainder(rem);
             }else if(type == Table.Partition.TYPE.RANGE) {
                 //FOR VALUES FROM ('2020-02-01') TO ('2020-05-31')
-                String[] less = RegularUtil.cut(fors, "FROM", "(", ")").split(",");
-                String[] columns = RegularUtil.cut(fors, "TO", "(", ")").split(",");
-                int size = columns.length;
-                for(int i=0; i<size; i++) {
-                    slice.setLess(columns[i].trim(), less[i].trim());
+                //PG11+ DEFAULT 分区(PG官方语法 FOR VALUES ... DEFAULT)没有边界, 只记分区名
+                String lessStr = null == fors ? null : RegularUtil.cut(fors, "FROM", "(", ")");
+                String moreStr = null == fors ? null : RegularUtil.cut(fors, "TO", "(", ")");
+                if(null != lessStr && null != moreStr) {
+                    //MINVALUE/MAXVALUE 边界保留原样(官方字面量)
+                    String[] less = lessStr.split(",");
+                    String[] columns = moreStr.split(",");
+                    int size = columns.length;
+                    for(int i=0; i<size; i++) {
+                        slice.setLess(columns[i].trim(), less[i].trim());
+                    }
                 }
             }
             meta.addSlice(slice);
@@ -2765,7 +2782,7 @@ public abstract class PostgresGenusAdapter extends AbstractJDBCAdapter {
         refer.map(PartitionTable.FIELD_CATALOG, "TABLE_CATALOG");
         refer.map(PartitionTable.FIELD_SCHEMA, "TABLE_SCHEMA");
         refer.map(PartitionTable.FIELD_TYPE, "TABLE_TYPE");
-        refer.map(PartitionTable.FIELD_MASTER, "FM.MASTER_TABLE_NAME");
+        refer.map(PartitionTable.FIELD_MASTER, "MASTER_TABLE_NAME");
         return refer;
     }
 
@@ -3301,11 +3318,14 @@ public abstract class PostgresGenusAdapter extends AbstractJDBCAdapter {
         runs.add(run);
         StringBuilder builder = run.getBuilder();
         ConfigStore configs = run.getConfigs();
-        builder.append("SELECT TC.constraint_name,TC.table_name AS TABLE_NAME, KCU.column_name AS COLUMN_NAME, KCU.ordinal_position, CCU.table_name AS REFERENCED_TABLE_NAME, CCU.column_name AS REFERENCED_COLUMN_NAME\n");
+        //官方 information_schema: 本表schema=table_constraints.table_schema, 引用表schema=constraint_column_usage.table_schema
+        //原实现 SELECT 缺 schema 列 且 FIELD_SCHEMA 误映射 REFERENCED_SCHEMA_NAME 导致 getSchemaName() 取到引用表schema或空
+        builder.append("SELECT TC.constraint_name, TC.constraint_schema AS CONSTRAINT_SCHEMA, TC.table_name AS TABLE_NAME, TC.table_schema AS TABLE_SCHEMA_NAME, KCU.column_name AS COLUMN_NAME, KCU.ordinal_position, CCU.table_name AS REFERENCED_TABLE_NAME, CCU.table_schema AS REFERENCED_SCHEMA_NAME, CCU.column_name AS REFERENCED_COLUMN_NAME\n");
         builder.append("FROM information_schema.table_constraints AS TC\n");
-        builder.append("JOIN information_schema.key_column_usage AS KCU ON TC.constraint_name = KCU.constraint_name\n");
-        builder.append("JOIN information_schema.constraint_column_usage AS CCU ON CCU.constraint_name = TC.constraint_name\n");
+        builder.append("JOIN information_schema.key_column_usage AS KCU ON TC.constraint_name = KCU.constraint_name AND TC.constraint_schema = KCU.constraint_schema\n");
+        builder.append("JOIN information_schema.constraint_column_usage AS CCU ON CCU.constraint_name = TC.constraint_name AND TC.constraint_schema = CCU.constraint_schema\n");
         builder.append("WHERE TC.constraint_type = 'FOREIGN KEY'\n");
+        configs.and(Compare.LIKE_SIMPLE_IGNORE_CASE, "TC.table_schema", query.getSchemaName());
         configs.and(Compare.LIKE_SIMPLE_IGNORE_CASE, "TC.table_name", query.getTableName());
         configs.order("KCU.ordinal_position");
         return runs;
@@ -3321,7 +3341,8 @@ public abstract class PostgresGenusAdapter extends AbstractJDBCAdapter {
         MetadataFieldRefer refer = new MetadataFieldRefer(ForeignKey.class);
         refer.map(ForeignKey.FIELD_NAME, "CONSTRAINT_NAME");
         refer.map(ForeignKey.FIELD_CATALOG, "");
-        refer.map(ForeignKey.FIELD_SCHEMA, "REFERENCED_SCHEMA_NAME");
+        //本表 schema(table_constraints.table_schema), 原映射 REFERENCED_SCHEMA_NAME 语义错(引用表schema)
+        refer.map(ForeignKey.FIELD_SCHEMA, "TABLE_SCHEMA_NAME");
         refer.map(ForeignKey.FIELD_TABLE, "TABLE_NAME");
         refer.map(ForeignKey.FIELD_COLUMN, "COLUMN_NAME");
         refer.map(ForeignKey.FIELD_COLUMN_POSITION, "ORDINAL_POSITION");
@@ -3773,6 +3794,8 @@ public abstract class PostgresGenusAdapter extends AbstractJDBCAdapter {
         configs.and("M.tgname", query.getName());
         configs.and("N.nspname", query.getSchemaName());
         configs.and("F.relname", query.getTableName());
+        //官方 pg_trigger.tgisinternal: 排除系统内部触发器(外键约束自动生成的 RI_ 触发器)
+        configs.and("M.tgisinternal", false);
         return runs;
     }
 
@@ -4110,8 +4133,10 @@ public abstract class PostgresGenusAdapter extends AbstractJDBCAdapter {
             .append("    LEFT JOIN pg_namespace TYPNS ON TYPNS.oid = TYP.typnamespace\n")
             .append("    LEFT JOIN pg_namespace N ON N.OID = P.pronamespace \n")
             .append("WHERE P.prokind <> 'a' \n");
-        configs.and("AND N.nspname", query.getSchemaName());
-        configs.and(Compare.LIKE_SIMPLE_IGNORE_CASE,"AND P.pronamee", query.getName());
+        //列名不带 join 别名前缀(prefix 会被拆成 "AND N"/"P" 导致 "AND AND"/大写别名丢列), join 由框架统一拼
+        configs.and("N.nspname", query.getSchemaName());
+        //pg_proc 函数名列是 proname(原 pronamee 拼写错误导致按名过滤函数必报 column does not exist)
+        configs.and(Compare.LIKE_SIMPLE_IGNORE_CASE,"P.proname", query.getName());
         return runs;
     }
 
@@ -6209,7 +6234,12 @@ public abstract class PostgresGenusAdapter extends AbstractJDBCAdapter {
         name(runtime, builder, meta.getTable(true)).append(" ALTER COLUMN ");
         delimiter(builder, meta.getName());
         if(null != def) {
-            builder.append(" SET DEFAULT '").append(def).append("'");
+            //官方语法 SET DEFAULT 可为表达式: 函数调用(now()/gen_random_uuid())不加引号, 否则变字符串字面量
+            if(def.toString().contains("(")) {
+                builder.append(" SET DEFAULT ").append(def);
+            }else{
+                builder.append(" SET DEFAULT '").append(def).append("'");
+            }
         }else{
             builder.append(" DROP DEFAULT");
         }
@@ -8566,7 +8596,17 @@ public abstract class PostgresGenusAdapter extends AbstractJDBCAdapter {
                     bys.add(ConfigTable.DEFAULT_PRIMARY_KEY);
                 }
                 //ON CONFLICT ( id )
-                builder.append("(").append(BeanUtil.concat(bys)).append(")");
+                //官方语法: ON CONFLICT ( column_name [, ...] ) 逐列加界定符(与 DO UPDATE SET 侧一致, 大写列名不界定会被折叠小写)
+                builder.append("(");
+                boolean firstConflict = true;
+                for(String by:bys) {
+                    if(!firstConflict) {
+                        builder.append(", ");
+                    }
+                    delimiter(builder, by);
+                    firstConflict = false;
+                }
+                builder.append(")");
             }
             if(override) {
                 builder.append(" DO UPDATE SET ");
