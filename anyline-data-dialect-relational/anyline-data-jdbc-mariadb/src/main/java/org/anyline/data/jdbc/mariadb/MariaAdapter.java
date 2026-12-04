@@ -254,7 +254,8 @@ public class MariaAdapter extends MySQLGenusAdapter implements JDBCAdapter {
 	 */
 	@Override
 	public String generatedKey() {
-		return super.generatedKey();
+	    //MariaDB Connector/J getGeneratedKeys 返回的列标签是 insert_id(MySQL 驱动才是 GENERATED_KEY), 照抄父类回填恒空
+	    return "insert_id";
 	}
 
 	/**

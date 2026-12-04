@@ -758,6 +758,13 @@ public class DefaultJDBCActuator implements DriverActuator {
                 Map<String,Object> key = pvs.get(0);
                 generatedKey = key.keySet().iterator().next();
             }
+            if(null != generatedKey && !pvs.isEmpty()) {
+                //驱动返回的列标签与 generatedKey() 不一致时回退取第一列(如 MariaDB 返回 insert_id)
+                Map<String,Object> key = pvs.get(0);
+                if(!key.containsKey(generatedKey)) {
+                    generatedKey = key.keySet().iterator().next();
+                }
+            }
             if(data instanceof Collection) {
                 //批量插入
                 List<Object> ids = new ArrayList<>();
