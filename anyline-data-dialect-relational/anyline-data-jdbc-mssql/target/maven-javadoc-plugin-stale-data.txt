@@ -1,0 +1,67 @@
+-Xdoclint:none
+@options
+@packages
+-classpath
+'D:/jar/maven/com/microsoft/sqlserver/mssql-jdbc/7.2.2.jre8/mssql-jdbc-7.2.2.jre8.jar;D:/jar/maven/org/anyline/anyline-data-jdbc/8.7.6-20261125/anyline-data-jdbc-8.7.6-20261125.jar;D:/jar/maven/org/anyline/anyline-data/8.7.6-20261125/anyline-data-8.7.6-20261125.jar;D:/jar/maven/org/anyline/anyline-core/8.7.6-20261125/anyline-core-8.7.6-20261125.jar;D:/jar/maven/org/dom4j/dom4j/2.1.4/dom4j-2.1.4.jar;D:/jar/maven/ognl/ognl/3.2.10/ognl-3.2.10.jar;D:/jar/maven/org/javassist/javassist/3.24.1-GA/javassist-3.24.1-GA.jar;D:/jar/maven/commons-codec/commons-codec/1.13/commons-codec-1.13.jar;D:/jar/maven/org/anyline/anyline-log/8.7.6-20261125/anyline-log-8.7.6-20261125.jar;D:/jar/maven/ch/qos/logback/logback-access/1.3.0-alpha11/logback-access-1.3.0-alpha11.jar;D:/jar/maven/ch/qos/logback/logback-core/1.3.0-alpha11/logback-core-1.3.0-alpha11.jar;D:/jar/maven/commons-io/commons-io/2.7/commons-io-2.7.jar;D:/jar/maven/com/fasterxml/jackson/core/jackson-databind/2.22.0/jackson-databind-2.22.0.jar;D:/jar/maven/com/fasterxml/jackson/core/jackson-annotations/2.22/jackson-annotations-2.22.jar;D:/jar/maven/com/fasterxml/jackson/core/jackson-core/2.22.0/jackson-core-2.22.0.jar;D:/jar/maven/com/fasterxml/jackson/datatype/jackson-datatype-jsr310/2.22.0/jackson-datatype-jsr310-2.22.0.jar'
+-encoding
+'UTF-8'
+-protected
+-source
+'8'
+-sourcepath
+'D:/git/anyline-open/anyline-8/anyline-data-dialect-relational/anyline-data-jdbc-mssql/src/main/java;D:/git/anyline-open/anyline-8/anyline-data-dialect-relational/anyline-data-jdbc-mssql/target/generated-sources/annotations'
+-author
+-bottom
+'Copyright &#169; 2026. All rights reserved.'
+-charset
+'UTF-8'
+-d
+'D:/git/anyline-open/anyline-8/anyline-data-dialect-relational/anyline-data-jdbc-mssql/target/apidocs'
+-docencoding
+'UTF-8'
+-doctitle
+'anyline data jdbc mssql 8.7.6-20261125 API'
+-linkoffline
+'https://docs.oracle.com/javase/8/docs/api' 'D:/git/anyline-open/anyline-8/anyline-data-dialect-relational/anyline-data-jdbc-mssql/target/javadoc-bundle-options'
+-use
+-version
+-windowtitle
+'anyline data jdbc mssql 8.7.6-20261125 API'
+org.anyline.data.jdbc.mssql
+D:\jar\maven\com\microsoft\sqlserver\mssql-jdbc\7.2.2.jre8\mssql-jdbc-7.2.2.jre8.jar = 1783396540354
+D:\jar\maven\org\anyline\anyline-data-jdbc\8.7.6-20261125\anyline-data-jdbc-8.7.6-20261125.jar = 1796358966819
+D:\jar\maven\org\anyline\anyline-data\8.7.6-20261125\anyline-data-8.7.6-20261125.jar = 1796356801986
+D:\jar\maven\org\anyline\anyline-core\8.7.6-20261125\anyline-core-8.7.6-20261125.jar = 1795571215189
+D:\jar\maven\org\dom4j\dom4j\2.1.4\dom4j-2.1.4.jar = 1783396476028
+D:\jar\maven\ognl\ognl\3.2.10\ognl-3.2.10.jar = 1783396476928
+D:\jar\maven\org\javassist\javassist\3.24.1-GA\javassist-3.24.1-GA.jar = 1783396476366
+D:\jar\maven\commons-codec\commons-codec\1.13\commons-codec-1.13.jar = 1783396474711
+D:\jar\maven\org\anyline\anyline-log\8.7.6-20261125\anyline-log-8.7.6-20261125.jar = 1795571219853
+D:\jar\maven\ch\qos\logback\logback-access\1.3.0-alpha11\logback-access-1.3.0-alpha11.jar = 1783396475771
+D:\jar\maven\ch\qos\logback\logback-core\1.3.0-alpha11\logback-core-1.3.0-alpha11.jar = 1783396474586
+D:\jar\maven\commons-io\commons-io\2.7\commons-io-2.7.jar = 1783396473865
+D:\jar\maven\com\fasterxml\jackson\core\jackson-databind\2.22.0\jackson-databind-2.22.0.jar = 1785120439095
+D:\jar\maven\com\fasterxml\jackson\core\jackson-annotations\2.22\jackson-annotations-2.22.jar = 1785120590229
+D:\jar\maven\com\fasterxml\jackson\core\jackson-core\2.22.0\jackson-core-2.22.0.jar = 1785120440848
+D:\jar\maven\com\fasterxml\jackson\datatype\jackson-datatype-jsr310\2.22.0\jackson-datatype-jsr310-2.22.0.jar = 1785120440247
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\src\main\java = 1785986846653
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\generated-sources\annotations = 1795571354839
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\allclasses-index.html = 1796364259785
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\allclasses.html = 1795571356886
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\allpackages-index.html = 1796364259786
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\constant-values.html = 1795571356817
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\deprecated-list.html = 1795571356885
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\element-list = 1796364259734
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\help-doc.html = 1796364259821
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\index-all.html = 1796364259818
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\index.html = 1796364259819
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\jquery-ui.overrides.css = 1796364259826
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\member-search-index.js = 1796364259789
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\module-search-index.js = 1796364259787
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\overview-tree.html = 1796364259763
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\package-search-index.js = 1796364259787
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\script.js = 1796364259822
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\search.js = 1796364259823
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\stylesheet.css = 1796364259822
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\tag-search-index.js = 1796364259789
+D:\git\anyline-open\anyline-8\anyline-data-dialect-relational\anyline-data-jdbc-mssql\target\apidocs\type-search-index.js = 1796364259788

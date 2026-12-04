@@ -978,9 +978,11 @@ public class MSSQLAdapter extends AbstractJDBCAdapter implements JDBCAdapter {
      */
     @Override
     public Run buildSelectLengthRun(DataRuntime runtime, String cn, ConfigStore configs) {
+        //占位符绑定, 避免值含单引号破坏 SQL(原实现直接拼串); 官方 DATALENGTH 返回字节长度, 参数默认 nvarchar 双字节需 CAST 回 varchar 对齐字面量语义
         Run run = new SimpleRun(runtime);
         StringBuilder builder = run.getBuilder();
-        builder.append("SELECT DATALENGTH('").append(cn).append("') AS CNT");
+        builder.append("SELECT DATALENGTH(CAST(? AS VARCHAR(4000))) AS CNT");
+        run.addValue(new RunValue("CNT", cn));
         return run;
     }
     /* *****************************************************************************************************************
@@ -1393,7 +1395,8 @@ public class MSSQLAdapter extends AbstractJDBCAdapter implements JDBCAdapter {
         StringBuilder builder = run.getBuilder();
         builder.append("SELECT * FROM SYS.DATABASES");
         if(BasicUtil.isNotEmpty(name)) {
-            builder.append(" WHERE NAME LIKE '").append(name).append("'");
+            //转义单引号
+            builder.append(" WHERE NAME LIKE '").append(name.replace("'","''")).append("'");
         }
         return runs;
     }
@@ -1972,7 +1975,8 @@ WHERE
         builder.append("SELECT TBS.NAME AS TABLE_NAME,DS.VALUE AS EXT_TABLE_COMMENT\n");
         builder.append("FROM SYS.EXTENDED_PROPERTIES DS\n");
         builder.append("LEFT JOIN SYS.SYSOBJECTS TBS ON DS.MAJOR_ID=TBS.ID \n");
-        builder.append("WHERE  DS.MINOR_ID=0 \n");
+        //官方: class=1(对象) 且 name=MS_Description 才是表备注, 否则其它扩展属性重复命中
+        builder.append("WHERE  DS.class=1 AND DS.MINOR_ID=0 AND DS.name='MS_Description' \n");
         if(BasicUtil.isNotEmpty(objectName(runtime, pattern))) {
             configs.and(Compare.LIKE_SIMPLE,"TBS.NAME", pattern);
         }
@@ -2212,6 +2216,9 @@ WHERE
         String pattern = query.getName();
         if(BasicUtil.isNotEmpty(objectName(runtime, pattern))) {
             configs.and(Compare.LIKE_SIMPLE,"TABLE_NAME", pattern);
+        }
+        if(BasicUtil.isNotEmpty(query.getSchemaName())) {
+            configs.and("TABLE_SCHEMA", query.getSchemaName());
         }
         return runs;
     }
@@ -2592,7 +2599,8 @@ WHERE
             builder.append("LEFT JOIN SYS.TABLES AS FT ON C.OBJECT_ID = FT.OBJECT_ID \n");
             //表catalog(库名)
             builder.append("LEFT JOIN INFORMATION_SCHEMA.TABLES AS FTT ON OBJECT_ID(FTT.TABLE_CATALOG+'.'+FTT.TABLE_SCHEMA+'.'+FTT.TABLE_NAME) = C.OBJECT_ID\n");
-            builder.append("LEFT JOIN SYS.EXTENDED_PROPERTIES B ON B.MAJOR_ID = c.OBJECT_ID AND B.MINOR_ID = C.COLUMN_ID\n");
+            //官方: class=1(对象/列), name=MS_Description 才是备注, 其它扩展属性会造成列行重复
+            builder.append("LEFT JOIN SYS.EXTENDED_PROPERTIES B ON B.MAJOR_ID = c.OBJECT_ID AND B.MINOR_ID = C.COLUMN_ID AND B.class = 1 AND B.name = 'MS_Description'\n");
             configs.and("TABLE_CATALOG", query.getCatalogName());
             configs.and("SCHEMA_NAME(FT.SCHEMA_ID)", query.getSchemaName());
             configs.and(Compare.LIKE_SIMPLE, "OBJECT_NAME(c.OBJECT_ID)", objectName(runtime, query.getTableName()));
@@ -2887,15 +2895,17 @@ WHERE
             name = table.getName();
         }
         StringBuilder builder = run.getBuilder();
-        builder.append("SELECT  *  FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE \n");
-        builder.append("WHERE TABLE_NAME='").append(objectName(runtime, table.getName())).append("'");
+        //KEY_COLUMN_USAGE 含 PK/UNIQUE/FK 三类键列, 必须连 TABLE_CONSTRAINTS 按 CONSTRAINT_TYPE 过滤, 否则外键列会被当成主键
+        builder.append("SELECT KC.* FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE KC \n");
+        builder.append("INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS TC ON KC.CONSTRAINT_CATALOG = TC.CONSTRAINT_CATALOG AND KC.CONSTRAINT_SCHEMA = TC.CONSTRAINT_SCHEMA AND KC.CONSTRAINT_NAME = TC.CONSTRAINT_NAME AND KC.TABLE_NAME = TC.TABLE_NAME \n");
+        builder.append("WHERE TC.CONSTRAINT_TYPE = 'PRIMARY KEY' AND KC.TABLE_NAME='").append(objectName(runtime, table.getName()).replace("'","''")).append("'");
         if(BasicUtil.isNotEmpty(catalog)) {
-            builder.append("\nAND TABLE_CATALOG = '").append(catalog).append("'");
+            builder.append("\nAND KC.TABLE_CATALOG = '").append(catalog.replace("'","''")).append("'");
         }
         if(!empty(schema)) {
-            builder.append("\nAND TABLE_SCHEMA = '").append(schema).append("'");
+            builder.append("\nAND KC.TABLE_SCHEMA = '").append(schema.replace("'","''")).append("'");
         }
-        builder.append("\nORDER BY ORDINAL_POSITION");
+        builder.append("\nORDER BY KC.ORDINAL_POSITION");
         return runs;
     }
 
@@ -2994,8 +3004,8 @@ WHERE
         runs.add(run);
         StringBuilder builder = run.getBuilder();
         ConfigStore configs = run.getConfigs();
-        builder.append("SELECT F.NAME AS CONSTRAINT_NAME, OBJECT_NAME(F.PARENT_OBJECT_ID) AS TABLE_NAME, COL_NAME(FC.PARENT_OBJECT_ID, FC.PARENT_COLUMN_ID) AS COLUMN_NAME,");
-        builder.append(" OBJECT_NAME(F.REFERENCED_OBJECT_ID) AS REFERENCED_TABLE_NAME, COL_NAME(FC.REFERENCED_OBJECT_ID, FC.REFERENCED_COLUMN_ID) AS REFERENCED_COLUMN_NAME \n");
+        builder.append("SELECT F.NAME AS CONSTRAINT_NAME, SCHEMA_NAME(F.SCHEMA_ID) AS TABLE_SCHEMA, OBJECT_NAME(F.PARENT_OBJECT_ID) AS TABLE_NAME, COL_NAME(FC.PARENT_OBJECT_ID, FC.PARENT_COLUMN_ID) AS COLUMN_NAME, FC.CONSTRAINT_COLUMN_ID AS ORDINAL_POSITION,");
+        builder.append(" OBJECT_SCHEMA_NAME(F.REFERENCED_OBJECT_ID) AS REFERENCED_SCHEMA_NAME, OBJECT_NAME(F.REFERENCED_OBJECT_ID) AS REFERENCED_TABLE_NAME, COL_NAME(FC.REFERENCED_OBJECT_ID, FC.REFERENCED_COLUMN_ID) AS REFERENCED_COLUMN_NAME \n");
         builder.append("FROM SYS.FOREIGN_KEYS AS F INNER JOIN SYS.FOREIGN_KEY_COLUMNS AS FC ON F.OBJECT_ID = FC.CONSTRAINT_OBJECT_ID \n");
         configs.and(Compare.LIKE_SIMPLE,"OBJECT_NAME(F.PARENT_OBJECT_ID)", query.getTableName());
         return runs;
@@ -3011,7 +3021,7 @@ WHERE
         MetadataFieldRefer refer = new MetadataFieldRefer(ForeignKey.class);
         refer.map(ForeignKey.FIELD_NAME, "CONSTRAINT_NAME");
         refer.map(ForeignKey.FIELD_CATALOG, "");
-        refer.map(ForeignKey.FIELD_SCHEMA, "REFERENCED_SCHEMA_NAME");
+        refer.map(ForeignKey.FIELD_SCHEMA, "TABLE_SCHEMA");
         refer.map(ForeignKey.FIELD_TABLE, "TABLE_NAME");
         refer.map(ForeignKey.FIELD_COLUMN, "COLUMN_NAME");
         refer.map(ForeignKey.FIELD_COLUMN_POSITION, "ORDINAL_POSITION");
@@ -3538,9 +3548,29 @@ WHERE
         runs.add(run);
         StringBuilder builder = run.getBuilder();
         ConfigStore configs = run.getConfigs();
-        builder.append("SELECT object_name(parent_id) AS TABLE_NAME,* FROM SYS.TRIGGERS");
-        configs.and(Compare.LIKE_SIMPLE,"object_name(parent_id)", query.getTableName());
+        //官方: 事件在 SYS.TRIGGER_EVENTS 按 type_desc 逐行展开(INSERT/UPDATE/DELETE); 排除系统触发器
+        builder.append("SELECT T.NAME AS TRIGGER_NAME, OBJECT_NAME(T.parent_id) AS TABLE_NAME, SCHEMA_NAME(O.SCHEMA_ID) AS TABLE_SCHEMA, T.IS_INSTEAD_OF_TRIGGER, TE.TYPE_DESC AS EVENT_TYPE \n");
+        builder.append("FROM SYS.TRIGGERS T \n");
+        builder.append("LEFT JOIN SYS.OBJECTS O ON T.OBJECT_ID = O.OBJECT_ID \n");
+        builder.append("LEFT JOIN SYS.TRIGGER_EVENTS TE ON T.OBJECT_ID = TE.OBJECT_ID \n");
+        configs.and(Compare.LIKE_SIMPLE,"OBJECT_NAME(T.parent_id)", query.getTableName());
+        configs.and("T.is_ms_shipped", 0);
         return runs;
+    }
+
+    /**
+     * trigger[结果集封装]<br/>
+     * Trigger 属性与结果集对应关系
+     * @return MetadataFieldRefer
+     */
+    @Override
+    public MetadataFieldRefer initTriggerFieldRefer() {
+        MetadataFieldRefer refer = new MetadataFieldRefer(Trigger.class);
+        refer.map(Trigger.FIELD_NAME, "TRIGGER_NAME");
+        refer.map(Trigger.FIELD_CATALOG, "");
+        refer.map(Trigger.FIELD_SCHEMA, "TABLE_SCHEMA");
+        refer.map(Trigger.FIELD_TABLE, "TABLE_NAME");
+        return refer;
     }
 
     /**
@@ -3556,7 +3586,42 @@ WHERE
      * @throws Exception 异常
      */
     public <T extends Trigger> LinkedHashMap<String, T> triggers(DataRuntime runtime, int index, boolean create, LinkedHashMap<String, T> previous, Trigger query, DataSet<DataRow> set) throws Exception {
-        return super.triggers(runtime, index, create, previous, query, set);
+        //SQL Server: 一个触发器的多个事件在 SYS.TRIGGER_EVENTS 中按行展开, 此处按名称合并
+        if(null == previous) {
+            previous = new LinkedHashMap<>();
+        }
+        for(DataRow row:set) {
+            String name = row.getString("TRIGGER_NAME");
+            if(BasicUtil.isEmpty(name)) {
+                continue;
+            }
+            T trigger = previous.get(name.toUpperCase());
+            if(null == trigger) {
+                trigger = (T)new Trigger();
+                trigger.setName(name);
+                Table tab = new Table(row.getString("TABLE_NAME"));
+                tab.setSchema(row.getString("TABLE_SCHEMA"));
+                trigger.setTable(tab);
+                if(row.containsKey("IS_INSTEAD_OF_TRIGGER") && Boolean.TRUE.equals(row.getBoolean("IS_INSTEAD_OF_TRIGGER", null))) {
+                    trigger.setTime(Trigger.TIME.INSTEAD);
+                }else{
+                    //T-SQL 无 BEFORE 触发器, FOR/AFTER 同义
+                    trigger.setTime(Trigger.TIME.AFTER);
+                }
+                //T-SQL 触发器为语句级, 无 FOR EACH ROW
+                trigger.setEach(false);
+                previous.put(name.toUpperCase(), trigger);
+            }
+            String ev = row.getStringNvl("EVENT_TYPE");
+            if(BasicUtil.isNotEmpty(ev)) {
+                try {
+                    trigger.addEvent(Trigger.EVENT.valueOf(ev.trim().toUpperCase()));
+                }catch (Exception e) {
+                    log.warn("未识别的触发事件:{}", ev);
+                }
+            }
+        }
+        return previous;
     }
 
     /* *****************************************************************************************************************
@@ -3636,6 +3701,9 @@ WHERE
         ConfigStore configs = run.getConfigs();
         builder.append("SELECT * FROM information_schema.parameters");
         configs.and("specific_name", procedure.getName());
+        if(BasicUtil.isNotEmpty(procedure.getSchemaName())) {
+            configs.and("SPECIFIC_SCHEMA", procedure.getSchemaName());
+        }
         return runs;
     }
 
@@ -5865,7 +5933,7 @@ WHERE
             StringBuilder builder = drop.getBuilder();
             builder.append("ALTER TABLE ");
             name(runtime, builder, meta.getTable());
-            builder.append(" DROP CONSTRAINT ").append(constraint);
+            builder.append(" DROP CONSTRAINT ").append(delimiterFr).append(constraint).append(delimiterTo);
         }
         //添加默认值
         if(null != udef) {
@@ -5974,11 +6042,12 @@ WHERE
     @Override
     public List<Run> buildAppendCommentRun(DataRuntime runtime, Column meta, boolean slice) throws Exception {
         List<Run> runs = new ArrayList<>();
-        Run run = new SimpleRun(runtime);
-        runs.add(run);
-        StringBuilder builder = run.getBuilder();
         String comment = meta.getComment();
         if(BasicUtil.isNotEmpty(comment)) {
+            //无注释列不应生成空命令, 先判注释再建 Run
+            Run run = new SimpleRun(runtime);
+            runs.add(run);
+            StringBuilder builder = run.getBuilder();
             comment = comment.replace("'", "''");
             String schema = meta.getSchemaName();
             if(BasicUtil.isEmpty(schema)) {
@@ -7189,12 +7258,21 @@ WHERE
 		builder.append("CREATE TRIGGER ").append(meta.getName());
 		builder.append(" ON ");
 		name(runtime, builder, meta.getTable(true));
-		builder.append(" ").append(meta.getTime().sql()).append(" ");
+		//T-SQL: BEFORE 触发器不存在, FOR(=AFTER) 兜底; INSTEAD OF 专用于视图/表
+		Trigger.TIME time = meta.getTime();
+		String timeSql = "FOR";
+		if(Trigger.TIME.AFTER == time) {
+			timeSql = "AFTER";
+		}else if(Trigger.TIME.INSTEAD == time) {
+			timeSql = "INSTEAD OF";
+		}
+		builder.append(" ").append(timeSql).append(" ");
 		List<Trigger.EVENT> events = meta.getEvents();
+		//官方语法: 多事件用逗号分隔(原用 OR 拼接, CREATE TRIGGER 编译失败)
 		boolean first = true;
 		for(Trigger.EVENT event:events) {
 			if(!first) {
-				builder.append(" OR ");
+				builder.append(", ");
 			}
 			builder.append(event);
 			first = false;

@@ -279,11 +279,13 @@ public class MSSQL2000Adapter extends MSSQLAdapter implements JDBCAdapter {
         Run run = new SimpleRun(runtime, configs);
         runs.add(run);
         StringBuilder builder = run.getBuilder();
-        builder.append("SELECT M.*, SCHEMA_NAME(M.SCHEMA_ID) AS TABLE_SCHEMA, F.VALUE AS EXT_TABLE_COMMENT FROM SYS.TABLES AS M \n");
-        builder.append("LEFT JOIN SYS.EXTENDED_PROPERTIES AS F ON M.OBJECT_ID = F.MAJOR_ID AND F.MINOR_ID=0 \n");
-        configs.and("SCHEMA_NAME(M.SCHEMA_ID)", query.getSchemaName());
-        configs.and(Compare.LIKE_SIMPLE,"M.NAM", query.getName());
-        //SYS.TABLES 中没有视图不需要过滤视图
+        //SQL Server 2000 无 sys.tables/sys.extended_properties(2005 才提供), 用 sysobjects/sysproperties;
+        //schema 用 user_name(uid), 表注释别名对齐 initTableFieldRefer 的 TABLE_COMMENT(原 M.NAM 为拼写错误)
+        builder.append("SELECT M.*, USER_NAME(M.uid) AS TABLE_SCHEMA, F.VALUE AS TABLE_COMMENT FROM SYSOBJECTS AS M \n");
+        builder.append("LEFT JOIN SYSPROPERTIES AS F ON M.ID = F.ID AND F.SMALLID=0 AND F.TYPE='USER' \n");
+        builder.append("WHERE M.XTYPE='U' \n");
+        configs.and("USER_NAME(M.uid)", query.getSchemaName());
+        configs.and(Compare.LIKE_SIMPLE,"M.NAME", query.getName());
         return runs;
     }
 
@@ -375,7 +377,7 @@ public class MSSQL2000Adapter extends MSSQLAdapter implements JDBCAdapter {
             builder.append("'MS_Description', ");
             builder.append("N'").append(comment).append("', ");
             builder.append("'USER', ");
-            builder.append("'").append(table.getSchema()).append("', ");
+            builder.append("'").append(table.getSchemaName()).append("', ");
             builder.append("'TABLE', ");
             builder.append("'").append(table.getName()).append("'");
         }
