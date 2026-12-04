@@ -9627,8 +9627,11 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		String sql = run.getBaseSelect();
 		String cols = run.getSelectColumn();
 		if(!"*".equals(cols)) {
-			String regex = "(?i)^select[\\s\\S]+from";
-			sql = sql.replaceAll(regex,"SELECT "+cols+" FROM ");
+			//只重写顶层SELECT列清单: 惰性匹配到第一个from
+			//原贪婪匹配[\\s\\S]+会一直吃到SQL中最后一个from, SQL含子查询时把子查询到主from之间的内容整段吃掉
+			//(^锚定只有一处匹配, replaceFirst与replaceAll等价)
+			String regex = "(?i)^select[\\s\\S]+?from";
+			sql = sql.replaceFirst(regex,"SELECT "+cols+" FROM ");
 		}
 		OrderStore orders = run.getOrders();
 		if(null != orders) {

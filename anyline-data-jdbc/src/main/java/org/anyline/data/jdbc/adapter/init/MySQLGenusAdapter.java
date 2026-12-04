@@ -800,13 +800,35 @@ public abstract class MySQLGenusAdapter extends AbstractJDBCAdapter {
      */
     @Override
     public Object createConditionFindInSet(DataRuntime runtime, StringBuilder builder, String column, Compare compare, Object value, Boolean placeholder, Boolean unicode) throws NotSupportException {
+        // MySQL 8.0官方: FIND_IN_SET(N, needle_str) N为单个值 needle_str为CSV集合
+        // FIND_IN_SET(60) 单值语义: 值为CSV字符串时反向 FIND_IN_SET(col, ?) 整串绑定1个参数
+        // FIND_IN_SET_OR(61)/FIND_IN_SET_AND(62) 多值语义: 逐值正向 FIND_IN_SET(?, col) OR/AND 连接
+        // 61/62 的 CSV 字符串在此拆成多值, 与 List 多值行为一致
+        // (DefaultAutoCondition.getValues 对含逗号字符串按","拆分绑定值, 不拆builder侧会占位符与绑定值错位)
+        int code = compare.getCode();
+        if(code > 100) {
+            code -= 100;
+        }
+        //上游Config.addValue把值装进List, 到这里value可能是 List["1,2"] 或 "1,2"
         List<Object> values = BeanUtil.object2list(value);
+        //单元素且是含逗号的CSV串
+        boolean csv = 1 == values.size() && values.get(0) instanceof String && values.get(0).toString().contains(",");
+        //FIND_IN_SET(60) 单值语义: CSV整串反向 FIND_IN_SET(col, ?) 绑1个参数
+        boolean reverse = code == 60 && csv;
+        if(csv && !reverse) {
+            //FIND_IN_SET_OR(61)/FIND_IN_SET_AND(62): CSV拆成多值正向, 与List多值行为一致
+            String csvVal = values.get(0).toString();
+            values = new ArrayList<>();
+            for(String tmp:csvVal.split(",")) {
+                values.add(tmp.trim());
+            }
+        }
         if(values.size() > 1) {
             builder.append("(");
         }
         boolean first = true;
         String join = " OR ";
-        if(compare == Compare.FIND_IN_SET_AND) {
+        if(code == 62) {
             join = " AND ";
         }
         for(Object v:values) {
@@ -816,13 +838,13 @@ public abstract class MySQLGenusAdapter extends AbstractJDBCAdapter {
             if(placeholder) {
                 //FIND_IN_SET('1', TYPE_CODES)
                 //FIND_IN_SET(ID, '1,2,3')
-                if(value instanceof String && value.toString().contains(",")){
+                if(reverse){
                     builder.append("FIND_IN_SET(").append(column).append(", ?)");
                 }else {
                     builder.append("FIND_IN_SET(?, ").append(column).append(")");
                 }
             }else{
-                if(value instanceof String && value.toString().contains(",")){
+                if(reverse){
                     builder.append("FIND_IN_SET(").append(column).append(", '").append(v).append("')");
                 }else {
                     builder.append("FIND_IN_SET('").append(v).append("', ").append(column).append(")");
@@ -833,7 +855,12 @@ public abstract class MySQLGenusAdapter extends AbstractJDBCAdapter {
         if(values.size() > 1) {
             builder.append(")");
         }
-        return value;
+        if(reverse) {
+            //整串绑定1个参数(valueCount==1)
+            return value;
+        }
+        //List多值: getValues 原样展开 N个绑定值 对 N个占位符
+        return values;
     }
 
     /**
@@ -965,15 +992,26 @@ public abstract class MySQLGenusAdapter extends AbstractJDBCAdapter {
      */
     @Override
     public Object createConditionJsonOverlaps(DataRuntime runtime, StringBuilder builder, String column, Compare compare, Object value, Boolean placeholder, Boolean unicode) throws NotSupportException {
-        //JSON_OVERLAPS(JSON_COLUMN, ?)
+        //MySQL 8.0官方: JSON_OVERLAPS(json_doc, json_doc) 第二参数是一个完整JSON文档,整体绑定1个参数
+        //返回单元素List: DefaultAutoCondition.getValues(List) 原样返回1个绑定值 对 1个占位符
+        //直接返回JSON文本会被按","拆成多个绑定值导致 parameter index out of range
         Collection<Object> values = new ArrayList<>();
         if(value instanceof Collection) {
             values = (Collection<Object>) value;
         }else{
             values.add(value);
         }
-        builder.append("JSON_OVERLAPS(").append(column).append(", ?)");
-        return BeanUtil.object2json(values);
+        String json = BeanUtil.object2json(values);
+        builder.append("JSON_OVERLAPS(").append(column).append(", ");
+        if(placeholder) {
+            builder.append("?");
+        }else{
+            builder.append(json);
+        }
+        builder.append(")");
+        List<Object> returns = new ArrayList<>();
+        returns.add(json);
+        return returns;
     }
     /**
      * select[命令合成-子流程] <br/>
@@ -1147,9 +1185,12 @@ public abstract class MySQLGenusAdapter extends AbstractJDBCAdapter {
      */
     @Override
     public Run buildSelectLengthRun(DataRuntime runtime, String cn, ConfigStore configs) {
+        //MySQL 8.0官方: LENGTH(str) 返回字节长度
+        //占位符绑定, 避免值含单引号破坏SQL(原实现直接拼串)
         Run run = new SimpleRun(runtime);
         StringBuilder builder = run.getBuilder();
-        builder.append("SELECT LENGTH('").append(cn).append("') AS CNT");
+        builder.append("SELECT LENGTH(?) AS CNT");
+        run.addValue(new RunValue("CNT", cn));
         return run;
     }
     /* *****************************************************************************************************************
@@ -2152,7 +2193,7 @@ public abstract class MySQLGenusAdapter extends AbstractJDBCAdapter {
         refer.map(Table.FIELD_SCHEMA, "TABLE_SCHEMA");
         refer.map(Table.FIELD_TYPE, "TABLE_TYPE");
         refer.map(Table.FIELD_ENGINE, "ENGINE");
-        refer.map(Table.FIELD_OBJECT_ID, "OBJECT_ID");
+        //MySQL 8.0 information_schema.TABLES 没有 OBJECT_ID 列, 原映射恒取空删除
         refer.map(Table.FIELD_DATA_ROWS, "TABLE_ROWS");
         refer.map(Table.FIELD_COLLATE, "TABLE_COLLATION");
         refer.map(Table.FIELD_DATA_LENGTH, "DATA_LENGTH");
@@ -2161,7 +2202,7 @@ public abstract class MySQLGenusAdapter extends AbstractJDBCAdapter {
         refer.map(Table.FIELD_INDEX_LENGTH, "INDEX_LENGTH");
         refer.map(Table.FIELD_CREATE_TIME, "CREATE_TIME");
         refer.map(Table.FIELD_UPDATE_TIME, "UPDATE_TIME");
-        refer.map(Table.FIELD_TEMPORARY, "IS_TEMPORARY");
+        //MySQL 8.0 information_schema.TABLES 没有 IS_TEMPORARY 列, 原映射恒取空删除
         refer.map(Table.FIELD_COMMENT, "TABLE_COMMENT");
         refer.map(Table.FIELD_MASTER_CHECK, "CREATE_OPTIONS");
         refer.map(Table.FIELD_MASTER_CHECK_VALUE, "partitioned");
@@ -2771,6 +2812,12 @@ public abstract class MySQLGenusAdapter extends AbstractJDBCAdapter {
                 if(null != type) {
                     meta = new Table.Partition();
                     type = type.trim();
+                    //MySQL 8.0官方语法: PARTITION BY RANGE COLUMNS(...)/LIST COLUMNS(...)
+                    //枚举只有 LIST/RANGE/HASH, COLUMNS 子类型归并到 RANGE/LIST(多列信息保留在 columns)
+                    //原实现 valueOf("RANGE  COLUMNS") 抛 IllegalArgumentException 导致整个分区元数据读取失败
+                    if(type.toUpperCase().contains("COLUMNS")) {
+                        type = type.toUpperCase().replace("COLUMNS", "").trim();
+                    }
                     Table.Partition.TYPE ty = Table.Partition.TYPE.valueOf(type.toUpperCase());
                     meta.setType(ty);
                     String[] columns = RegularUtil.cut(true, txt,  "PARTITION BY", "(", ")").split(",");
@@ -3620,9 +3667,8 @@ public abstract class MySQLGenusAdapter extends AbstractJDBCAdapter {
     @Override
     public <T extends Index> T detail(DataRuntime runtime, int index, T meta, Index query, DataRow row) throws Exception {
         meta =  super.detail(runtime, index, meta, query, row);
-        if(row.getBoolean("PRIMARY_KEY", false)) {
-            meta.setPrimary(true);
-        }
+        //MySQL 8.0 information_schema.STATISTICS 没有 PRIMARY_KEY 列(恒false的死代码删除)
+        //主键判定由 super.detail 按 INDEX_NAME=PRIMARY 处理
         return meta;
     }
     /* *****************************************************************************************************************
@@ -3952,6 +3998,9 @@ public abstract class MySQLGenusAdapter extends AbstractJDBCAdapter {
         StringBuilder builder = run.getBuilder();
         ConfigStore configs = run.getConfigs();
         builder.append("SELECT * FROM information_schema.parameters");
+        //限定当前过程的SCHEMA, 避免跨库同名过程参数混淆
+        //MySQL 8.0 information_schema.PARAMETERS 的SCHEMA列名是 SPECIFIC_SCHEMA
+        configs.and("SPECIFIC_SCHEMA", procedure.getSchemaName());
         configs.and("specific_name", procedure.getName());
         return runs;
     }
@@ -3965,7 +4014,8 @@ public abstract class MySQLGenusAdapter extends AbstractJDBCAdapter {
     public MetadataFieldRefer initProcedureFieldRefer() {
         MetadataFieldRefer refer = new MetadataFieldRefer(Procedure.class);
         refer.map(Procedure.FIELD_NAME, "ROUTINE_NAME");
-        refer.map(Procedure.FIELD_SCHEMA, "ROUTINE_NAME");
+        //MySQL 8.0 information_schema.ROUTINES: SCHEMA对应 ROUTINE_SCHEMA 列(原映射 ROUTINE_NAME 导致 getSchema()恒等于过程名)
+        refer.map(Procedure.FIELD_SCHEMA, "ROUTINE_SCHEMA");
         refer.map(Procedure.FIELD_DEFINITION, "ROUTINE_DEFINITION");
         return refer;
     }
@@ -5307,7 +5357,8 @@ public abstract class MySQLGenusAdapter extends AbstractJDBCAdapter {
         StringBuilder builder = run.getBuilder();
         builder.append("ALTER TABLE ");
         name(runtime, builder, meta);
-        builder.append(" COMMENT '").append(comment).append("'");
+        //MySQL 8.0官方: table_option COMMENT [=] 'string' (等号可省略); 注释中单引号需转义
+        builder.append(" COMMENT '").append(comment.replace("'", "''")).append("'");
         return runs;
     }
 
