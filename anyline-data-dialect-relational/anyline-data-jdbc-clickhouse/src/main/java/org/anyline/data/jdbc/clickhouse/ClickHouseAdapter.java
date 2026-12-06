@@ -1804,6 +1804,8 @@ public class ClickHouseAdapter extends MySQLGenusAdapter implements JDBCAdapter 
         runs.add(run);
         StringBuilder builder = run.getBuilder();
         builder.append("SELECT * FROM system.tables");
+        //排除系统库(system/INFORMATION_SCHEMA/information_schema)
+        configs.and(Compare.NOT_IN, "database", Arrays.asList("system", "INFORMATION_SCHEMA", "information_schema"));
         configs.and("database", query.getSchemaName());
         configs.and(Compare.LIKE_SIMPLE,"name", query.getName());
         //List<String> tps = names(Table.types(types));
@@ -2075,7 +2077,15 @@ public class ClickHouseAdapter extends MySQLGenusAdapter implements JDBCAdapter 
      */
     @Override
     public List<Run> buildSelectViewsRun(DataRuntime runtime, boolean greedy, View query, int types, ConfigStore configs) throws Exception {
-        return super.buildSelectViewsRun(runtime, greedy, query, types, configs);
+        //ClickHouse 无 information_schema.VIEWS(父类 MySQL 实现), 官方走 system.tables 按 engine 过滤
+        List<Run> runs = new ArrayList<>();
+        Run run = new SimpleRun(runtime, configs);
+        runs.add(run);
+        StringBuilder builder = run.getBuilder();
+        builder.append("SELECT * FROM system.tables WHERE engine IN ('View', 'MaterializedView')");
+        configs.and("database", query.getSchemaName());
+        configs.and(Compare.LIKE_SIMPLE, "name", query.getName());
+        return runs;
     }
 
     /**
@@ -2085,7 +2095,11 @@ public class ClickHouseAdapter extends MySQLGenusAdapter implements JDBCAdapter 
      */
     @Override
     public MetadataFieldRefer initViewFieldRefer() {
-        return super.initViewFieldRefer();
+        MetadataFieldRefer refer = new MetadataFieldRefer(View.class);
+        refer.map(View.FIELD_NAME, "name");
+        refer.map(View.FIELD_SCHEMA, "database");
+        refer.map(View.FIELD_COMMENT, "comment");
+        return refer;
     }
 
     /**
@@ -4792,7 +4806,15 @@ public class ClickHouseAdapter extends MySQLGenusAdapter implements JDBCAdapter 
      */
     @Override
     public List<Run> buildChangeCommentRun(DataRuntime runtime, Table meta) throws Exception {
-        return super.buildChangeCommentRun(runtime, meta);
+        //ClickHouse 官方语法 ALTER TABLE ... MODIFY COMMENT '...'(父类生成 MySQL 的 ALTER TABLE ... COMMENT '...')
+        List<Run> runs = new ArrayList<>();
+        Run run = new SimpleRun(runtime);
+        runs.add(run);
+        StringBuilder builder = run.getBuilder();
+        builder.append("ALTER TABLE ");
+        name(runtime, builder, meta);
+        builder.append(" MODIFY COMMENT '").append(meta.getComment().replace("'", "''")).append("'");
+        return runs;
     }
 
     /**
@@ -4845,7 +4867,10 @@ public class ClickHouseAdapter extends MySQLGenusAdapter implements JDBCAdapter 
         if(!pks.isEmpty()) {//不支持单列主键时在列名上设置
             builder.append(" PRIMARY KEY (");
             boolean first = true;
+            //primary 为 null(走 primarys() 分支)时没有 positions 可排序, 直接按 map 顺序(原 NPE)
+        if(null != primary) {
             Column.sort(primary.getPositions(), pks);
+        }
             for(Column pk:pks.values()) {
                 if(!first) {
                     builder.append(", ");
@@ -5755,7 +5780,10 @@ public class ClickHouseAdapter extends MySQLGenusAdapter implements JDBCAdapter 
         StringBuilder builder = run.getBuilder();
         builder.append("ALTER TABLE ");
         name(runtime,builder, meta.getTable());
-        builder.append(" RENAME COLUMN ").append(meta.getName()).append(" TO ").append(meta.getUpdate().getName());
+        builder.append(" RENAME COLUMN ");
+        delimiter(builder, meta.getName());
+        builder.append(" TO ");
+        delimiter(builder, meta.getUpdate().getName());
         return runs;
     }
 
@@ -5847,7 +5875,17 @@ public class ClickHouseAdapter extends MySQLGenusAdapter implements JDBCAdapter 
      */
     @Override
     public List<Run> buildChangeCommentRun(DataRuntime runtime, Column meta, boolean slice) throws Exception {
-        return super.buildChangeCommentRun(runtime, meta, slice);
+        //ClickHouse 官方语法 ALTER TABLE ... COMMENT COLUMN ... '...'(父类链未实现, 原返回空列表列备注被静默丢弃)
+        List<Run> runs = new ArrayList<>();
+        Run run = new SimpleRun(runtime);
+        runs.add(run);
+        StringBuilder builder = run.getBuilder();
+        builder.append("ALTER TABLE ");
+        name(runtime, builder, meta.getTable());
+        builder.append(" COMMENT COLUMN ");
+        delimiter(builder, meta.getName());
+        builder.append(" '").append(meta.getComment().replace("'", "''")).append("'");
+        return runs;
     }
 
     /**
@@ -5956,21 +5994,7 @@ public class ClickHouseAdapter extends MySQLGenusAdapter implements JDBCAdapter 
      */
     @Override
     public StringBuilder nullable(DataRuntime runtime, StringBuilder builder, Column meta, ACTION.DDL action) {
-        if(action != ACTION.DDL.COLUMN_ADD) { //添加列时不支持 NULL , NOT NULL
-            if (meta.isPrimaryKey()) {
-                builder.append(" NOT NULL");
-                return builder;
-            }
-            if (null == meta.getDefaultValue()) {
-                Boolean nullable = meta.getNullable();
-                if (nullable != null) {
-                    if (!nullable) {
-                        builder.append(" NOT");
-                    }
-                    builder.append(" NULL");
-                }
-            }
-        }
+        //ClickHouse 官方 DDL 不支持 NULL/NOT NULL 约束(可空须用 Nullable(T) 类型包装), 原拼出 NOT NULL/NULL 语法错误
         return builder;
     }
 
@@ -7463,7 +7487,16 @@ public class ClickHouseAdapter extends MySQLGenusAdapter implements JDBCAdapter 
 	 */
 	@Override
 	public String value(DataRuntime runtime, Column column, SQL_BUILD_IN_VALUE value) {
-		return super.value(runtime, column, value);
+		//ClickHouse 官方函数: now()/today(), 不支持 CURRENT_TIMESTAMP 字面量与 MySQL 的 curdate()/curtime()(父类 MySQL 语法)
+		if(value == SQL_BUILD_IN_VALUE.CURRENT_DATETIME
+				|| value == SQL_BUILD_IN_VALUE.CURRENT_TIMESTAMP) {
+			return "now()";
+		}
+		if(value == SQL_BUILD_IN_VALUE.CURRENT_DATE) {
+			return "today()";
+		}
+		//ClickHouse 无对应内置值
+		return null;
 	}
 
 	/**
