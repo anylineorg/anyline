@@ -2252,7 +2252,8 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		SimpleRun run = new SimpleRun(runtime);
 		runs.add(run);
 		StringBuilder builder = run.getBuilder();
-		builder.append("SHOW COLUMNS FROM ").append(query.getTableName());
+		//定界防保留字(实测 SHOW COLUMNS FROM "NAME" 与裸名均可用, 定界更稳)
+		builder.append("SHOW COLUMNS FROM ").append(getDelimiterFr()).append(query.getTableName()).append(getDelimiterTo());
 		return runs;
 	}
 
@@ -2623,7 +2624,44 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	 */
 	@Override
 	public List<Run> buildSelectForeignsRun(DataRuntime runtime, boolean greedy,  ForeignKey query) throws Exception {
-		return super.buildSelectForeignsRun(runtime, greedy, query);
+		//通用基类此方法为空桩, 用官方 information_schema 三表关联实现
+		if(greedy) {
+			return super.buildSelectForeignsRun(runtime, greedy, query);
+		}
+		if(null == query || null == query.getTableName()) {
+			return new ArrayList<>();
+		}
+		List<Run> runs = new ArrayList<>();
+		Run run = new SimpleRun(runtime);
+		runs.add(run);
+		StringBuilder builder = run.getBuilder();
+		ConfigStore configs = run.getConfigs();
+		builder.append("SELECT TC.CONSTRAINT_NAME, KCU.TABLE_NAME, KCU.COLUMN_NAME, KCU.ORDINAL_POSITION AS POSITION, \n");
+		builder.append(" RCUC.TABLE_NAME AS REFERENCE_TABLE, RCUC.COLUMN_NAME AS REFERENCE_COLUMN \n");
+		builder.append("FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS TC \n");
+		builder.append("JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE KCU ON TC.CONSTRAINT_NAME = KCU.CONSTRAINT_NAME \n");
+		builder.append("JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS RC ON TC.CONSTRAINT_NAME = RC.CONSTRAINT_NAME \n");
+		builder.append("JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE RCUC ON RC.UNIQUE_CONSTRAINT_NAME = RCUC.CONSTRAINT_NAME AND RCUC.ORDINAL_POSITION = KCU.ORDINAL_POSITION \n");
+		configs.and("TC.CONSTRAINT_TYPE", "FOREIGN KEY");
+		configs.and(Compare.LIKE_SIMPLE, "KCU.TABLE_NAME", query.getTableName());
+		return runs;
+	}
+
+	/**
+	 * foreign[结果集封装]<br/>
+	 * ForeignKey 属性与结果集对应关系
+	 * @return MetadataFieldRefer
+	 */
+	@Override
+	public MetadataFieldRefer initForeignKeyFieldRefer() {
+		MetadataFieldRefer refer = new MetadataFieldRefer(ForeignKey.class);
+		refer.map(ForeignKey.FIELD_NAME, "CONSTRAINT_NAME");
+		refer.map(ForeignKey.FIELD_TABLE, "TABLE_NAME");
+		refer.map(ForeignKey.FIELD_REFERENCE_TABLE, "REFERENCE_TABLE");
+		refer.map(ForeignKey.FIELD_COLUMN, "COLUMN_NAME");
+		refer.map(ForeignKey.FIELD_REFERENCE_COLUMN, "REFERENCE_COLUMN");
+		refer.map(ForeignKey.FIELD_POSITION, "POSITION");
+		return refer;
 	}
 
 	/**
@@ -4842,7 +4880,8 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	@Override
 	public StringBuilder increment(DataRuntime runtime, StringBuilder builder, Column meta) {
 		if(meta.isAutoIncrement()) {
-			builder.append(" AUTO_INCREMENT");
+			//H2 2.x: AUTO_INCREMENT 不再隐含主键, 自增列须同时声明 PRIMARY KEY 才唯一(原生成 ID INT NOT NULL AUTO_INCREMENT 无主键)
+			builder.append(" PRIMARY KEY AUTO_INCREMENT");
 		}
 		return builder;
 	}
@@ -6245,7 +6284,14 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	 */
 	@Override
 	public String[] correctSchemaFromJDBC(String catalog, String schema) {
-		return super.correctSchemaFromJDBC(catalog, schema);
+		//H2 2.x catalog 仅为连接层库名, 请求参数与回包均不含业务 catalog 维度, 置空防御
+		return new String[]{null, schema};
+	}
+
+	@Override
+	public boolean supportCatalog() {
+		//H2 2.x getIndexInfo 回包无 catalog 列值, checkSchema 给查询对象填库名后 JDBC metadata 回读比对恒不匹配, 索引/外键全部丢失(实测)
+		return false;
 	}
 
 	public String insertHead(ConfigStore configs) {
@@ -6260,19 +6306,36 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	 * @param value SQL_BUILD_IN_VALUE
 	 * @return String
 	 */
+	/**
+	 * length[命令合成]<br/>
+	 * 字段长度查询, 通用基类无实现(调用会 NPE)
+	 * @param runtime 运行环境主要包含驱动适配器 数据源或客户端
+	 * @param cn 字段值
+	 * @param configs 过滤条件
+	 * @return Run
+	 */
+	@Override
+	public Run buildSelectLengthRun(DataRuntime runtime, String cn, ConfigStore configs) {
+		Run run = new SimpleRun(runtime);
+		StringBuilder builder = run.getBuilder();
+		//官方: CHAR_LENGTH(X) 返回字符数
+		builder.append("SELECT CHAR_LENGTH(?) AS CNT");
+		run.addValue(new RunValue("CNT", cn));
+		return run;
+	}
+
 	@Override
 	public String value(DataRuntime runtime, Column column, SQL_BUILD_IN_VALUE value) {
-		if(value == SQL_BUILD_IN_VALUE.CURRENT_DATETIME) {
+		//官方内置关键字, 原实现把 CURRENT_DATE/CURRENT_TIME 也映射成 CURRENT_TIMESTAMP, 日期/时间列默认值类型错误
+		if(value == SQL_BUILD_IN_VALUE.CURRENT_DATETIME
+				|| value == SQL_BUILD_IN_VALUE.CURRENT_TIMESTAMP) {
 			return "CURRENT_TIMESTAMP";
 		}
 		if(value == SQL_BUILD_IN_VALUE.CURRENT_DATE) {
-			return "CURRENT_TIMESTAMP";
+			return "CURRENT_DATE";
 		}
 		if(value == SQL_BUILD_IN_VALUE.CURRENT_TIME) {
-			return "CURRENT_TIMESTAMP";
-		}
-		if(value == SQL_BUILD_IN_VALUE.CURRENT_TIMESTAMP) {
-			return "CURRENT_TIMESTAMP";
+			return "CURRENT_TIME";
 		}
 		return super.value(runtime, column, value);
 	}
