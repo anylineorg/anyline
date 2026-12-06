@@ -55,8 +55,6 @@ public class DB2Adapter extends InformixGenusAdapter implements JDBCAdapter {
 		}
 
 	}
-	
-	private String delimiter;
 
 	/* *****************************************************************************************************************
 	 *
@@ -638,7 +636,34 @@ public class DB2Adapter extends InformixGenusAdapter implements JDBCAdapter {
 	 */
 	@Override
 	public String mergeFinalSelect(DataRuntime runtime, Run run) {
-		return super.pageLimit(runtime, run);
+		//DB2 官方分页语法 OFFSET n ROWS FETCH FIRST m ROWS ONLY(需 11.1+, 父类生成 MySQL 式 LIMIT a,b DB2 不支持)
+		String sql = run.getBaseSelect();
+		String cols = run.getSelectColumn();
+		if(!"*".equals(cols)) {
+			String regex = "(?i)^select[\\s\\S]+?from";
+			sql = sql.replaceFirst(regex,"SELECT "+cols+" FROM ");
+		}
+		OrderStore orders = run.getOrders();
+		if(null != orders) {
+			sql += orders.getRunText(getDelimiterFr()+getDelimiterTo());
+		}
+		String nullSet = orderNullSet(orders);
+		if(BasicUtil.isNotEmpty(nullSet)){
+			sql += " " + nullSet;
+		}
+		PageNavi navi = run.getPageNavi();
+		if(null != navi) {
+			long limit = navi.getLastRow() - navi.getFirstRow() + 1;
+			if(limit < 0) {
+				limit = 0;
+			}
+			sql += " OFFSET " + navi.getFirstRow() + " ROWS";
+			if(limit > 0) {
+				sql += " FETCH FIRST " + limit + " ROWS ONLY";
+			}
+		}
+		sql = compressCondition(runtime, sql);
+		return sql;
 	}
 
 	/**
@@ -1676,6 +1701,8 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		runs.add(run);
 		StringBuilder builder = run.getBuilder();
 		builder.append("SELECT * FROM SYSCAT.TABLES  WHERE TYPE = 'T'");
+		//排除系统schema(SYSIBM/SYSCAT/SYSSTAT/SYSFUN/SYSIBMADM/SYSTOOLS)
+		configs.and(Compare.NOT_LIKE_SIMPLE, "TABSCHEMA", "SYS%");
 		configs.and("TABSCHEMA", query.getSchemaName());
 		configs.and(Compare.LIKE_SIMPLE,"TABNAME", query.getName());
 		return runs;
@@ -2307,9 +2334,11 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		MetadataFieldRefer refer = new MetadataFieldRefer(Column.class);
 		refer.map(Column.FIELD_NAME, "COLNAME");
 		refer.map(Column.FIELD_CATALOG, "");
-		refer.map(Column.FIELD_SCHEMA, "TABSCEHMA");
+		refer.map(Column.FIELD_SCHEMA, "TABSCHEMA");
 		refer.map(Column.FIELD_POSITION, "COLNO");
 		refer.map(Column.FIELD_TABLE, "TABNAME");
+		refer.map(Column.FIELD_NULLABLE, "NULLS");
+		refer.map(Column.FIELD_COMMENT, "REMARKS");
 		return refer;
 	}
 
@@ -2614,10 +2643,14 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		runs.add(run);
 		StringBuilder builder = run.getBuilder();
 		ConfigStore configs = run.getConfigs();
-		builder.append("SELECT * FROM SYSCAT.KEYCOLUSE\n");
-		builder.append("WHERE CONSTNAME= 'PRIMARY'\n");
-		configs.and("TABSCHEMA", query.getSchemaName());
-		configs.and(Compare.LIKE_SIMPLE,"TABNAME", query.getTableName());
+		//官方: 主键约束在 SYSCAT.TABCONST(TYPE='P') 登记约束名, 再 join SYSCAT.KEYCOLUSE 取列与序号
+		//(原 WHERE CONSTNAME='PRIMARY' 恒为空, KEYCOLUSE 里主键约束名是用户自定义名)
+		builder.append("SELECT T.CONSTNAME, T.TABSCHEMA, T.TABNAME, K.COLNAME, K.COLSEQ \n");
+		builder.append("FROM SYSCAT.TABCONST T \n");
+		builder.append("JOIN SYSCAT.KEYCOLUSE K ON T.CONSTNAME = K.CONSTNAME AND T.TABSCHEMA = K.TABSCHEMA AND T.TABNAME = K.TABNAME \n");
+		builder.append("WHERE T.TYPE = 'P' \n");
+		configs.and("T.TABSCHEMA", query.getSchemaName());
+		configs.and(Compare.LIKE_SIMPLE,"T.TABNAME", query.getTableName());
 		return runs;
 	}
 
@@ -2628,7 +2661,13 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	 */
 	@Override
 	public MetadataFieldRefer initPrimaryKeyFieldRefer() {
-		return super.initPrimaryKeyFieldRefer();
+		MetadataFieldRefer refer = new MetadataFieldRefer(PrimaryKey.class);
+		refer.map(PrimaryKey.FIELD_NAME, "CONSTNAME");
+		refer.map(PrimaryKey.FIELD_SCHEMA, "TABSCHEMA");
+		refer.map(PrimaryKey.FIELD_TABLE, "TABNAME");
+		refer.map(PrimaryKey.FIELD_COLUMN, "COLNAME");
+		refer.map(PrimaryKey.FIELD_POSITION, "COLSEQ");
+		return refer;
 	}
 	/* *****************************************************************************************************************
 	 * 													foreign
@@ -3784,7 +3823,10 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		if(!pks.isEmpty() && pks.size() >1) {//单列主键时在列名上设置
 			builder.append(",PRIMARY KEY (");
 			boolean first = true;
+			//primary 为 null(走 primarys() 分支)时没有 positions 可排序, 直接按 map 顺序(原 NPE)
+		if(null != primary) {
 			Column.sort(primary.getPositions(), pks);
+		}
 			for(Column pk:pks.values()) {
 				if(!first) {
 					builder.append(", ");
@@ -5992,15 +6034,8 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	 */
 	@Override
 	public List<Run> buildRenameRun(DataRuntime runtime, Procedure meta) throws Exception {
-		List<Run> runs = new ArrayList<>();
-		Run run = new SimpleRun(runtime);
-		runs.add(run);
-		StringBuilder builder = run.getBuilder();
-		builder.append("RENAME PROCEDURE ");
-		name(runtime, builder, meta);
-		builder.append(" TO ");
-		name(runtime, builder, meta.getUpdate());
-		return runs;
+		//DB2 LUW 官方不支持 RENAME PROCEDURE(原生成 Informix 语法必报错), 空命令表示不支持
+		return new ArrayList<>();
 	}
 
 	/**
@@ -6129,15 +6164,8 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	 */
 	@Override
 	public List<Run> buildRenameRun(DataRuntime runtime, Function meta) throws Exception {
-		List<Run> runs = new ArrayList<>();
-		Run run = new SimpleRun(runtime);
-		runs.add(run);
-		StringBuilder builder = run.getBuilder();
-		builder.append("RENAME FUNCTION ");
-		name(runtime, builder, meta);
-		builder.append(" TO ");
-		delimiter(builder, meta.getUpdate().getName());
-		return runs;
+		//DB2 LUW 官方不支持 RENAME FUNCTION(原生成 Informix 语法必报错), 空命令表示不支持
+		return new ArrayList<>();
 	}
 
 	/* *****************************************************************************************************************
@@ -6220,17 +6248,16 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	 */
 	@Override
 	public String value(DataRuntime runtime, Column column, SQL_BUILD_IN_VALUE value) {
-		if(value == SQL_BUILD_IN_VALUE.CURRENT_DATETIME) {
-			return "CURRENT_TIMESTAMP";
-		}
-		if(value == SQL_BUILD_IN_VALUE.CURRENT_TIME) {
-			return "CURRENT_TIMESTAMP";
+		//DB2 官方寄存器是带空格的 CURRENT DATE/CURRENT TIME/CURRENT TIMESTAMP(下划线连写仅 LUW 9.7+ 兼容), 原实现把 DATE/TIME 也映射成 TIMESTAMP 类型错
+		if(value == SQL_BUILD_IN_VALUE.CURRENT_DATETIME
+				|| value == SQL_BUILD_IN_VALUE.CURRENT_TIMESTAMP) {
+			return "CURRENT TIMESTAMP";
 		}
 		if(value == SQL_BUILD_IN_VALUE.CURRENT_DATE) {
-			return "CURRENT_TIMESTAMP";
+			return "CURRENT DATE";
 		}
-		if(value == SQL_BUILD_IN_VALUE.CURRENT_TIMESTAMP) {
-			return "CURRENT_TIMESTAMP";
+		if(value == SQL_BUILD_IN_VALUE.CURRENT_TIME) {
+			return "CURRENT TIME";
 		}
 		return null;
 	}
