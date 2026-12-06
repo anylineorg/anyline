@@ -64,11 +64,12 @@ public class SynapseAdapter extends AbstractJDBCAdapter implements JDBCAdapter {
     }
 
     /**
-     * T-SQL 不支持 LIMIT, 用 OFFSET n ROWS FETCH NEXT m ROWS ONLY<br/>
-     * 注意: OFFSET/FETCH 必须配合 ORDER BY 使用
+     * T-SQL 不支持 LIMIT, 用 ROW_NUMBER() 窗口分页<br/>
+     * OFFSET n FETCH NEXT m 要求强制 ORDER BY, 无排序条件时基类 pageOffsetNext 会生成非法 SQL,
+     * 与 MSSQLAdapter 一致改用 pageRowNumber(无排序时自动补默认 ORDER BY)
      */
     @Override
     public String mergeFinalSelect(DataRuntime runtime, Run run) {
-        return pageOffsetNext(runtime, run);
+        return pageRowNumber(runtime, run);
     }
 }

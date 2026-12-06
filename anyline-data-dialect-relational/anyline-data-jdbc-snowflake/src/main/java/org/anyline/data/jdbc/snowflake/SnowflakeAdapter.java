@@ -23,6 +23,7 @@ import org.anyline.data.jdbc.adapter.JDBCAdapter;
 import org.anyline.data.jdbc.adapter.init.AbstractJDBCAdapter;
 import org.anyline.data.run.Run;
 import org.anyline.data.runtime.DataRuntime;
+import org.anyline.metadata.Column;
 import org.anyline.metadata.type.DatabaseType;
 
 /**
@@ -69,5 +70,19 @@ public class SnowflakeAdapter extends AbstractJDBCAdapter implements JDBCAdapter
     @Override
     public String mergeFinalSelect(DataRuntime runtime, Run run) {
         return pageLimitOffset(runtime, run);
+    }
+
+    /**
+     * Snowflake 官方自增列 AUTOINCREMENT(默认 START 1 INCREMENT 1)<br/>
+     * 原空实现, 自增列被静默建成普通列
+     * @param runtime 运行环境主要包含驱动适配器 数据源或客户端
+     * @param builder builder
+     * @param meta 列
+     * @return StringBuilder
+     */
+    @Override
+    public StringBuilder increment(DataRuntime runtime, StringBuilder builder, Column meta) {
+        builder.append(" AUTOINCREMENT");
+        return builder;
     }
 }

@@ -53,8 +53,6 @@ public class TranswarpAdapter extends HiveAdapter {
         }
     }
 
-    private String delimiter;
-
 
 
     /* *****************************************************************************************************************

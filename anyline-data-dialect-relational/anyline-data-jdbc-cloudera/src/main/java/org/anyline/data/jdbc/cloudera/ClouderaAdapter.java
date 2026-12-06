@@ -50,6 +50,9 @@ public class ClouderaAdapter extends ImpalaGenusAdapter implements DriverAdapter
 
     public ClouderaAdapter() {
         super();
+        //Impala/HiveQL 标识符用反引号(原未设置保持基类空串, 保留字列名会生成非法 SQL, 与 ImpalaAdapter 不一致)
+        delimiterFr = "`";
+        delimiterTo = "`";
     }
     /* *****************************************************************************************************************
      *

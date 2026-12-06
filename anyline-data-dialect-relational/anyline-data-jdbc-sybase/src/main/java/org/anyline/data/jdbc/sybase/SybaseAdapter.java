@@ -21,7 +21,9 @@ import org.anyline.annotation.AnylineComponent;
 import org.anyline.data.jdbc.adapter.JDBCAdapter;
 import org.anyline.data.jdbc.adapter.init.AbstractJDBCAdapter;
 import org.anyline.data.run.Run;
+import org.anyline.data.adapter.DriverAdapter.SQL_BUILD_IN_VALUE;
 import org.anyline.data.runtime.DataRuntime;
+import org.anyline.metadata.Column;
 import org.anyline.metadata.type.DatabaseType;
 
 /**
@@ -65,5 +67,42 @@ public class SybaseAdapter extends AbstractJDBCAdapter implements JDBCAdapter {
     @Override
     public String mergeFinalSelect(DataRuntime runtime, Run run) {
         return pageTop(runtime, run);
+    }
+
+    /**
+     * ASE 官方标识列 IDENTITY(直接跟在类型后)<br/>
+     * 原空实现, 自增列被静默建成普通列
+     * @param runtime 运行环境主要包含驱动适配器 数据源或客户端
+     * @param builder builder
+     * @param meta 列
+     * @return StringBuilder
+     */
+    @Override
+    public StringBuilder increment(DataRuntime runtime, StringBuilder builder, Column meta) {
+        builder.append(" IDENTITY");
+        return builder;
+    }
+
+    /**
+     * 内置函数<br/>
+     * ASE 官方 GETDATE()(原基类返回 null, 时间内置默认值全部缺失)
+     * @param runtime 运行环境主要包含驱动适配器 数据源或客户端
+     * @param column 列
+     * @param value SQL_BUILD_IN_VALUE
+     * @return String
+     */
+    @Override
+    public String value(DataRuntime runtime, Column column, SQL_BUILD_IN_VALUE value) {
+        if(value == SQL_BUILD_IN_VALUE.CURRENT_DATETIME
+                || value == SQL_BUILD_IN_VALUE.CURRENT_TIMESTAMP) {
+            return "GETDATE()";
+        }
+        if(value == SQL_BUILD_IN_VALUE.CURRENT_DATE) {
+            return "CURRENT DATE";
+        }
+        if(value == SQL_BUILD_IN_VALUE.CURRENT_TIME) {
+            return "CURRENT TIME";
+        }
+        return null;
     }
 }
