@@ -363,7 +363,8 @@ public abstract class InformixGenusAdapter extends AbstractJDBCAdapter {
             }
             builder.append("\n\tSELECT ");
             builder.append(insertValue(runtime, run, obj, row==0,true,true, true,false, el, columns));
-            builder.append(" FROM DUAL ");
+            //Informix 无 DUAL, 官方伪表 sysmaster:sysdual(11.50+)
+            builder.append(" FROM sysmaster:sysdual ");
             row ++;
         }
         builder.append(") M ");
@@ -1041,7 +1042,7 @@ public abstract class InformixGenusAdapter extends AbstractJDBCAdapter {
 
     @Override
     public String mergeFinalExists(DataRuntime runtime, Run run) {
-        String sql = "SELECT 1 AS IS_EXISTS FROM DUAL WHERE  EXISTS(" + run.getBuilder().toString() + ")";
+        String sql = "SELECT 1 AS IS_EXISTS FROM sysmaster:sysdual WHERE  EXISTS(" + run.getBuilder().toString() + ")";
         sql = compressCondition(runtime, sql);
         return sql;
     }
@@ -1963,6 +1964,13 @@ public abstract class InformixGenusAdapter extends AbstractJDBCAdapter {
         runs.add(run);
         StringBuilder builder = run.getBuilder();
         builder.append("SELECT * FROM SYSTABLES  WHERE TABID > 99 AND TABTYPE = 'T'");
+        //官方 systables 的 schema 维度是 owner 列, 按条件过滤
+        if(null != query.getSchemaName()) {
+            configs.and("OWNER", query.getSchemaName());
+        }
+        if(null != query.getName()) {
+            configs.and(Compare.LIKE_SIMPLE, "TABNAME", query.getName());
+        }
         if(null != configs) {
             run.setPageNavi(configs.getPageNavi());
         }
@@ -1976,7 +1984,12 @@ public abstract class InformixGenusAdapter extends AbstractJDBCAdapter {
      */
     @Override
     public MetadataFieldRefer initTableFieldRefer() {
-        return super.initTableFieldRefer();
+        MetadataFieldRefer refer = new MetadataFieldRefer(Table.class);
+        refer.map(Table.FIELD_NAME, "TABNAME");
+        //systables 的 schema 列是 OWNER(根候选里没有 OWNER)
+        refer.map(Table.FIELD_SCHEMA, "OWNER");
+        refer.map(Table.FIELD_COMMENT, "COMMENT");
+        return refer;
     }
 
     /**
@@ -2859,14 +2872,17 @@ public abstract class InformixGenusAdapter extends AbstractJDBCAdapter {
         runs.add(run);
         StringBuilder builder = run.getBuilder();
         ConfigStore configs = run.getConfigs();
-        builder.append("SELECT T.TABNAME AS TABLE_NAME, C.CONSTRNAME AS CONSTRAINT_NAME, C.CONSTRTYPE AS CONSTRAINT_TYPE, K.COLNAME AS COLUMN_NAME\n");
+        //官方: sysindexes 的 PART1..PART16 存主键列的 colno, 原 SQL 只取 PART1, 复合主键丢列
+        builder.append("SELECT T.TABNAME AS TABLE_NAME, C.CONSTRNAME AS CONSTRAINT_NAME, C.CONSTRTYPE AS CONSTRAINT_TYPE, K.COLNAME AS COLUMN_NAME, \n");
+        builder.append("CASE WHEN I.PART1 = K.COLNO THEN 1 WHEN I.PART2 = K.COLNO THEN 2 WHEN I.PART3 = K.COLNO THEN 3 WHEN I.PART4 = K.COLNO THEN 4 WHEN I.PART5 = K.COLNO THEN 5 WHEN I.PART6 = K.COLNO THEN 6 WHEN I.PART7 = K.COLNO THEN 7 WHEN I.PART8 = K.COLNO THEN 8 WHEN I.PART9 = K.COLNO THEN 9 WHEN I.PART10 = K.COLNO THEN 10 WHEN I.PART11 = K.COLNO THEN 11 WHEN I.PART12 = K.COLNO THEN 12 WHEN I.PART13 = K.COLNO THEN 13 WHEN I.PART14 = K.COLNO THEN 14 WHEN I.PART15 = K.COLNO THEN 15 WHEN I.PART16 = K.COLNO THEN 16 ELSE 99 END AS COLSEQ \n");
         builder.append("FROM SYSTABLES T\n");
         builder.append("JOIN SYSCONSTRAINTS C ON T.TABID = C.TABID\n");
         builder.append("JOIN SYSINDEXES I ON C.IDXNAME = I.IDXNAME AND C.TABID = I.TABID\n");
-        builder.append("JOIN SYSCOLUMNS K ON T.TABID = K.TABID AND I.PART1 = K.COLNO\n");
+        builder.append("JOIN SYSCOLUMNS K ON T.TABID = K.TABID AND (I.PART1 = K.COLNO OR I.PART2 = K.COLNO OR I.PART3 = K.COLNO OR I.PART4 = K.COLNO OR I.PART5 = K.COLNO OR I.PART6 = K.COLNO OR I.PART7 = K.COLNO OR I.PART8 = K.COLNO OR I.PART9 = K.COLNO OR I.PART10 = K.COLNO OR I.PART11 = K.COLNO OR I.PART12 = K.COLNO OR I.PART13 = K.COLNO OR I.PART14 = K.COLNO OR I.PART15 = K.COLNO OR I.PART16 = K.COLNO)\n");
         builder.append("WHERE  C.CONSTRTYPE = 'P'\n");
         configs.and("T.OWNER", query.getSchemaName());
         configs.and(Compare.LIKE_SIMPLE, "T.TABNAME", query.getTableName());
+        configs.order("C.CONSTRNAME").order("COLSEQ");
         return runs;
     }
 
@@ -5498,9 +5514,8 @@ public abstract class InformixGenusAdapter extends AbstractJDBCAdapter {
                 meta.setType("SERIAL");
             } else if ("int8".equals(type) || "long".equals(type) || "bigint".equals(type)) {
                 meta.setType("SERIAL8");
-            }else{
-                meta.setType("SERIAL8");
             }
+            //其它类型自增本就非法, 不再强改成 SERIAL8(原兜底会把 varchar 等类型替换成 SERIAL8 生成离谱 DDL)
         }else if(type.contains("int") || type.equals("long") || type.contains("serial") || type.contains("short")) {
             if ("serial4".equals(type) || "int".equals(type) || "integer".equals(type) || "serial2".equals(type) || "smallint".equals(type) || "short".equals(type)) {
                 meta.setType("INT");
@@ -7095,11 +7110,8 @@ public abstract class InformixGenusAdapter extends AbstractJDBCAdapter {
                 if ("datetime".equalsIgnoreCase(type)) {
                     String scale = column.getDateScale();
                     if (null == scale) {
-                        if ("date".equalsIgnoreCase(type)) {
-                            scale = "DAY";
-                        } else {
-                            scale = "FRACTION";
-                        }
+                        //官方末级限定符要求 SECOND 或 FRACTION(n), 裸 FRACTION 非法(原分支恒走不到 date, 属死代码)
+                        scale = "SECOND";
                     }
                     return "CURRENT YEAR TO " + scale;
                 } else if ("date".equalsIgnoreCase(type)) {
@@ -7126,7 +7138,8 @@ public abstract class InformixGenusAdapter extends AbstractJDBCAdapter {
      * @return String
      */
     protected String dummy() {
-        return super.dummy();
+        //Informix 无 DUAL, 官方伪表 sysmaster:sysdual(11.50+)
+        return "sysmaster:sysdual";
     }
     /* *****************************************************************************************************************
      *
@@ -7140,21 +7153,26 @@ public abstract class InformixGenusAdapter extends AbstractJDBCAdapter {
         builder.append("SELECT ").append(seq).append(" AS ID FROM(\n");
         int size = list.size();
         for(int i=0; i<size; i++) {
-            builder.append("SELECT NULL FROM DUAL\n");
+            //带行号列保证分配顺序(UNION ALL 行序不保证, 原 maps.get(i++) 错位), 伪表 sysmaster:sysdual(Informix 无 DUAL)
+            builder.append("SELECT ").append(i).append(" AS _R FROM sysmaster:sysdual\n");
             if(i<size-1) {
                 builder.append("UNION ALL\n");
             }
         }
-        builder.append(") M");
+        builder.append(") M ORDER BY _R");
         try{
             List<Map<String, Object>> maps = actuator.maps(this, runtime, null, null, run);
             int i=0;
             for(Object obj:list) {
+                if(i >= maps.size()) {
+                    break;
+                }
                 Object value = maps.get(i++).get("ID");
                 setPrimaryValue(obj, value);
             }
         }catch (Exception e) {
             log.error("生成主键值 异常:", e);
+            return false;
         }
         return true;
     }
