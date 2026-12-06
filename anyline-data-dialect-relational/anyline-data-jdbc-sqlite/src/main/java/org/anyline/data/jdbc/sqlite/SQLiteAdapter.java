@@ -25,6 +25,7 @@ import org.anyline.data.prepare.RunPrepare;
 import org.anyline.data.run.*;
 import org.anyline.data.runtime.DataRuntime;
 import org.anyline.entity.*;
+import org.anyline.util.BasicUtil;
 import org.anyline.exception.NotSupportException;
 import org.anyline.metadata.*;
 import org.anyline.metadata.refer.MetadataFieldRefer;
@@ -1259,9 +1260,10 @@ public class SQLiteAdapter extends AbstractJDBCAdapter implements JDBCAdapter {
 		runs.add(run);
 		StringBuilder builder = run.getBuilder();
 		//sqlite每个连接对应一个库文件, database_list返回 seq,name,file
-		builder.append("PRAGMA database_list");
+		//官方: PRAGMA 无法加 WHERE, 改用同名表值函数 pragma_database_list()(3.16+) 才能过滤
+		builder.append("SELECT NAME, FILE FROM pragma_database_list()");
 		if(null != query && null != query.getName()) {
-			builder.append("/*").append(query.getName()).append("*/");
+			builder.append(" WHERE name = '").append(query.getName().replace("'", "''")).append("'");
 		}
 		return runs;
 	}
@@ -1272,7 +1274,12 @@ public class SQLiteAdapter extends AbstractJDBCAdapter implements JDBCAdapter {
 	 */
 	@Override
 	public MetadataFieldRefer initDatabaseFieldRefer() {
-		return super.initDatabaseFieldRefer();
+		//PRAGMA database_list/pragma_database_list() 产出列 name/file(原无映射, 库名恒空)
+		MetadataFieldRefer refer = new MetadataFieldRefer(Database.class);
+		refer.map(Database.FIELD_NAME, "NAME");
+		refer.map(Database.FIELD_CATALOG, "");
+		refer.map(Database.FIELD_SCHEMA, "");
+		return refer;
 	}
 
 	/**
@@ -1736,7 +1743,8 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		Run run = new SimpleRun(runtime, configs);
 		runs.add(run);
 		StringBuilder builder = run.getBuilder();
-		builder.append("SELECT * FROM sqlite_master WHERE type='table'");
+		//排除 sqlite_sequence/sqlite_stat1 等内部表
+		builder.append("SELECT * FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'");
 		configs.and(Compare.LIKE_SIMPLE,"name", query.getName());
 		return runs;
 	}
@@ -1898,7 +1906,7 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		//sqlite_master.sql中保存建表SQL
 		builder.append("SELECT sql FROM sqlite_master WHERE type='table'");
 		if(null != table && null != table.getName()) {
-			builder.append(" AND name = '").append(table.getName()).append("'");
+			builder.append(" AND name = '").append(table.getName().replace("'", "''")).append("'");
 		}
 		return runs;
 	}
@@ -2050,7 +2058,7 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		StringBuilder builder = run.getBuilder();
 		builder.append("SELECT sql FROM sqlite_master WHERE type='view'");
 		if(null != view && null != view.getName()) {
-			builder.append(" AND name = '").append(view.getName()).append("'");
+			builder.append(" AND name = '").append(view.getName().replace("'", "''")).append("'");
 		}
 		return runs;
 	}
@@ -2388,7 +2396,7 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		List<Run> runs = new ArrayList<>();
 		Run run = new SimpleRun(runtime);
 		StringBuilder builder = run.getBuilder();
-		builder.append("PRAGMA table_info(").append(table.getName()).append(")");
+		builder.append("PRAGMA table_info('").append(table.getName().replace("'", "''")).append("')");
 		runs.add(run);
 		return runs;
 	}
@@ -2784,7 +2792,43 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	 */
 	@Override
 	public List<Run> buildSelectForeignsRun(DataRuntime runtime, boolean greedy,  ForeignKey query) throws Exception {
-		return super.buildSelectForeignsRun(runtime, greedy, query);
+		//通用基类此方法为空桩(SQLite 无 information_schema), 用官方表值函数 pragma_foreign_key_list 实现
+		if(greedy) {
+			return super.buildSelectForeignsRun(runtime, greedy, query);
+		}
+		Table table = query.getTable();
+		if(null == table || BasicUtil.isEmpty(table.getName())) {
+			return new ArrayList<>();
+		}
+		List<Run> runs = new ArrayList<>();
+		Run run = new SimpleRun(runtime);
+		runs.add(run);
+		StringBuilder builder = run.getBuilder();
+		String nm = table.getName().replace("'", "''");
+		builder.append("SELECT M.ID AS CONSTRAINT_NAME, '").append(nm).append("' AS TABLE_NAME, M.\"table\" AS REFERENCE_TABLE, M.\"FROM\" AS COLUMN_NAME, M.\"TO\" AS REFERENCE_COLUMN, M.SEQ AS POSITION \n");
+		builder.append("FROM pragma_foreign_key_list('").append(nm).append("') M");
+		return runs;
+	}
+
+	/**
+	 * foreign[结果集封装]<br/>
+	 * ForeignKey 属性与结果集对应关系
+	 * @return MetadataFieldRefer
+	 */
+	@Override
+	public MetadataFieldRefer initForeignKeyFieldRefer() {
+		MetadataFieldRefer refer = new MetadataFieldRefer(ForeignKey.class);
+		refer.map(ForeignKey.FIELD_NAME, "CONSTRAINT_NAME");
+		refer.map(ForeignKey.FIELD_TABLE, "TABLE_NAME");
+		refer.map(ForeignKey.FIELD_CATALOG, "");
+		refer.map(ForeignKey.FIELD_SCHEMA, "");
+		refer.map(ForeignKey.FIELD_REFERENCE_CATALOG, "");
+		refer.map(ForeignKey.FIELD_REFERENCE_SCHEMA, "");
+		refer.map(ForeignKey.FIELD_REFERENCE_TABLE, "REFERENCE_TABLE");
+		refer.map(ForeignKey.FIELD_COLUMN, "COLUMN_NAME");
+		refer.map(ForeignKey.FIELD_REFERENCE_COLUMN, "REFERENCE_COLUMN");
+		refer.map(ForeignKey.FIELD_POSITION, "POSITION");
+		return refer;
 	}
 
 	/**
@@ -3099,7 +3143,7 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		StringBuilder builder = run.getBuilder();
 		builder.append("SELECT name AS NAME, tbl_name AS TBL_NAME, sql AS SQL FROM sqlite_master WHERE type='trigger'");
 		if(null != query && null != query.getName()) {
-			builder.append(" AND name = '").append(query.getName()).append("'");
+			builder.append(" AND name = '").append(query.getName().replace("'", "''")).append("'");
 		}
 		return runs;
 	}
@@ -3118,6 +3162,21 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	 */
 	public <T extends Trigger> LinkedHashMap<String, T> triggers(DataRuntime runtime, int index, boolean create, LinkedHashMap<String, T> previous, Trigger query, DataSet<DataRow> set) throws Exception {
 		return super.triggers(runtime, index, create, previous, query, set);
+	}
+
+	/**
+	 * trigger[结果集封装]<br/>
+	 * Trigger 属性与结果集对应关系(sqlite_master 产出 NAME/TBL_NAME/SQL)
+	 * @return MetadataFieldRefer
+	 */
+	@Override
+	public MetadataFieldRefer initTriggerFieldRefer() {
+		MetadataFieldRefer refer = new MetadataFieldRefer(Trigger.class);
+		refer.map(Trigger.FIELD_NAME, "NAME");
+		refer.map(Trigger.FIELD_CATALOG, "");
+		refer.map(Trigger.FIELD_SCHEMA, "");
+		refer.map(Trigger.FIELD_TABLE, "TBL_NAME");
+		return refer;
 	}
 
 	/* *****************************************************************************************************************
@@ -6431,6 +6490,24 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	}
 
 	/**
+	 * length[命令合成]<br/>
+	 * 字段长度查询, 通用基类无实现(调用会 NPE)
+	 * @param runtime 运行环境主要包含驱动适配器 数据源或客户端
+	 * @param cn 字段值
+	 * @param configs 过滤条件
+	 * @return Run
+	 */
+	@Override
+	public Run buildSelectLengthRun(DataRuntime runtime, String cn, ConfigStore configs) {
+		Run run = new SimpleRun(runtime);
+		StringBuilder builder = run.getBuilder();
+		//官方: LENGTH(X) 对 text 返回字符数
+		builder.append("SELECT LENGTH(?) AS CNT");
+		run.addValue(new RunValue("CNT", cn));
+		return run;
+	}
+
+	/**
 	 * 内置函数 多种数据库兼容时需要
 	 * @param value SQL_BUILD_IN_VALUE
 	 * @return String
@@ -6438,11 +6515,17 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	@Override
 	public String value(DataRuntime runtime, Column column, SQL_BUILD_IN_VALUE value) {
 		if(value == SQL_BUILD_IN_VALUE.CURRENT_DATETIME
-				|| value == SQL_BUILD_IN_VALUE.CURRENT_DATE
-				|| value == SQL_BUILD_IN_VALUE.CURRENT_TIME
 				|| value == SQL_BUILD_IN_VALUE.CURRENT_TIMESTAMP
 		) {
 			return "(datetime('now', 'localtime'))";
+		}
+		if(value == SQL_BUILD_IN_VALUE.CURRENT_DATE) {
+			//官方: date('now') 返回 yyyy-MM-dd, 原 datetime 会把日期列写成日期时间
+			return "(date('now', 'localtime'))";
+		}
+		if(value == SQL_BUILD_IN_VALUE.CURRENT_TIME) {
+			//官方: time('now') 返回 HH:mm:ss
+			return "(time('now', 'localtime'))";
 		}
 		return super.value(runtime, column,value);
 	}
