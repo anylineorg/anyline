@@ -638,9 +638,9 @@ public class DuckDBAdapter extends AbstractJDBCAdapter implements JDBCAdapter {
 				runs.add(run);
 				StringBuilder builder = run.getBuilder();
 				if(next) {
-					builder.append("SELECT nextval('").append(name).append("') AS SEQ_VALUE");
-				}else{
-					builder.append("SELECT currval('").append(name).append("') AS SEQ_VALUE");
+					builder.append("SELECT nextval('").append(name.replace("'", "''")).append("') AS SEQ_VALUE");
+					}else{
+					builder.append("SELECT currval('").append(name.replace("'", "''")).append("') AS SEQ_VALUE");
 				}
 			}
 		}
@@ -1274,7 +1274,7 @@ public class DuckDBAdapter extends AbstractJDBCAdapter implements JDBCAdapter {
 		StringBuilder builder = run.getBuilder();
 		builder.append("SELECT database_name AS NAME FROM duckdb_databases()");
 		if(null != query && null != query.getName()) {
-			builder.append(" WHERE database_name = '").append(query.getName()).append("'");
+			builder.append(" WHERE database_name = '").append(query.getName().replace("'", "''")).append("'");
 		}
 		return runs;
 	}
@@ -1487,8 +1487,9 @@ public class DuckDBAdapter extends AbstractJDBCAdapter implements JDBCAdapter {
 	 */
 	@Override
 	public MetadataFieldRefer initCatalogFieldRefer() {
-		MetadataFieldRefer refer = new MetadataFieldRefer(Schema.class);
-		refer.map(Schema.FIELD_NAME, "catalog_name");
+		//Catalog refer 应绑定 Catalog.class(原绑定 Schema.class, catalog 封装全部落空)
+		MetadataFieldRefer refer = new MetadataFieldRefer(Catalog.class);
+		refer.map(Catalog.FIELD_NAME, "catalog_name");
 		return refer;
 	}
 	/**
@@ -1759,6 +1760,8 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		runs.add(run);
 		StringBuilder builder = run.getBuilder();
 		builder.append("SELECT * FROM information_schema.tables WHERE table_type='BASE TABLE'");
+		//排除系统schema(information_schema/pg_catalog/temp), 避免系统表混入清单
+		configs.and(Compare.NOT_IN, "table_schema", Arrays.asList("information_schema", "pg_catalog", "temp"));
 		configs.and(Compare.LIKE_SIMPLE,"table_name", query.getName());
 		return runs;
 	}
@@ -1792,6 +1795,8 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		StringBuilder builder = run.getBuilder();
 		//DuckDB 的表注释通过 COMMENT ON TABLE 设置, 保存在 duckdb_tables().comment
 		builder.append("SELECT table_name AS NAME, table_name AS TABLE_NAME, comment AS COMMENT, comment AS TABLE_COMMENT FROM duckdb_tables() WHERE 1=1");
+		//排除系统schema(information_schema/pg_catalog/temp)
+		builder.append(" AND schema_name NOT IN ('information_schema','pg_catalog','temp')");
 		if(null != query && null != query.getName()) {
 			builder.append(" AND table_name = '").append(query.getName().replace("'", "''")).append("'");
 		}
@@ -1925,10 +1930,10 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		Run run = new SimpleRun(runtime);
 		runs.add(run);
 		StringBuilder builder = run.getBuilder();
-		//与buildSelectViewsRun保持一致, 走duckdb的sqlite兼容视图
-		builder.append("SELECT sql FROM sqlite_master WHERE type='table'");
+		//与buildSelectTablesRun保持一致, 官方目录函数 duckdb_tables() 自带 sql 列
+		builder.append("SELECT table_name AS NAME, sql AS SQL FROM duckdb_tables() WHERE 1=1");
 		if(null != table && null != table.getName()) {
-			builder.append(" AND name = '").append(table.getName()).append("'");
+			builder.append(" AND table_name = '").append(table.getName().replace("'", "''")).append("'");
 		}
 		return runs;
 	}
@@ -2006,8 +2011,9 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		Run run = new SimpleRun(runtime, configs);
 		runs.add(run);
 		StringBuilder builder = run.getBuilder();
-		builder.append("SELECT * FROM sqlite_master WHERE type='view'");
-		configs.and(Compare.LIKE_SIMPLE,"name", query.getName());
+		//官方目录函数 duckdb_views()(原查 sqlite_master, 主库无此对象, views() 必然失败)
+		builder.append("SELECT * FROM duckdb_views() WHERE internal = false");
+		configs.and(Compare.LIKE_SIMPLE,"view_name", query.getName());
 		return runs;
 	}
 
@@ -2018,7 +2024,11 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	 */
 	@Override
 	public MetadataFieldRefer initViewFieldRefer() {
-		return super.initViewFieldRefer();
+		MetadataFieldRefer refer = new MetadataFieldRefer(View.class);
+		refer.map(View.FIELD_NAME, "view_name");
+		refer.map(View.FIELD_SCHEMA, "schema_name");
+		refer.map(View.FIELD_CATALOG, "database_name");
+		return refer;
 	}
 	/**
 	 * view[结果集封装]<br/>
@@ -2078,9 +2088,10 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		Run run = new SimpleRun(runtime);
 		runs.add(run);
 		StringBuilder builder = run.getBuilder();
-		builder.append("SELECT sql FROM sqlite_master WHERE type='view'");
+		//官方目录函数 duckdb_views() 自带 sql 列(原查 sqlite_master, 主库无此对象)
+		builder.append("SELECT view_name AS NAME, sql AS SQL FROM duckdb_views() WHERE 1=1");
 		if(null != view && null != view.getName()) {
-			builder.append(" AND name = '").append(view.getName()).append("'");
+			builder.append(" AND view_name = '").append(view.getName().replace("'", "''")).append("'");
 		}
 		return runs;
 	}
@@ -2418,7 +2429,8 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		List<Run> runs = new ArrayList<>();
 		Run run = new SimpleRun(runtime);
 		StringBuilder builder = run.getBuilder();
-		builder.append("DESCRIBE ").append(table.getName());
+		builder.append("DESCRIBE ");
+		delimiter(builder, table.getName());
 		runs.add(run);
 		return runs;
 	}
@@ -2484,6 +2496,8 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 			return runs;
 		}
 		builder.append(")");
+		//排除系统schema(information_schema/pg_catalog/temp), 避免临时表重名列混入
+		builder.append(" AND table_schema NOT IN ('information_schema','pg_catalog','temp')");
 		runs.add(run);
 		return runs;
 	}
@@ -3357,7 +3371,7 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		StringBuilder builder = run.getBuilder();
 		builder.append("SELECT function_name AS NAME FROM duckdb_functions()");
 		if(null != query && null != query.getName()) {
-			builder.append(" WHERE function_name = '").append(query.getName()).append("'");
+			builder.append(" WHERE function_name = '").append(query.getName().replace("'", "''")).append("'");
 		}
 		return runs;
 	}
@@ -3524,7 +3538,7 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		StringBuilder builder = run.getBuilder();
 		builder.append("SELECT sequence_name AS NAME FROM duckdb_sequences()");
 		if(null != query && null != query.getName()) {
-			builder.append(" WHERE sequence_name = '").append(query.getName()).append("'");
+			builder.append(" WHERE sequence_name = '").append(query.getName().replace("'", "''")).append("'");
 		}
 		return runs;
 	}
@@ -5074,7 +5088,8 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	 */
 	@Override
 	public StringBuilder increment(DataRuntime runtime, StringBuilder builder, Column meta) {
-		//不支持 需要通过序列
+		//DuckDB 官方自增列 GENERATED BY DEFAULT AS IDENTITY(原空实现, 自增列被静默建成普通列)
+		builder.append(" GENERATED BY DEFAULT AS IDENTITY");
 		return builder;
 	}
 
@@ -6493,12 +6508,16 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	 */
 	@Override
 	public String value(DataRuntime runtime, Column column, SQL_BUILD_IN_VALUE value) {
+		//DuckDB 官方: now()/CURRENT_DATE/CURRENT_TIME/CURRENT_TIMESTAMP(原统一返回 SQLite 的 datetime('now','localtime'), DuckDB 无此函数必失败)
 		if(value == SQL_BUILD_IN_VALUE.CURRENT_DATETIME
-				|| value == SQL_BUILD_IN_VALUE.CURRENT_DATE
-				|| value == SQL_BUILD_IN_VALUE.CURRENT_TIME
-				|| value == SQL_BUILD_IN_VALUE.CURRENT_TIMESTAMP
-		) {
-			return "(datetime('now', 'localtime'))";
+				|| value == SQL_BUILD_IN_VALUE.CURRENT_TIMESTAMP) {
+			return "now()";
+		}
+		if(value == SQL_BUILD_IN_VALUE.CURRENT_DATE) {
+			return "CURRENT_DATE";
+		}
+		if(value == SQL_BUILD_IN_VALUE.CURRENT_TIME) {
+			return "CURRENT_TIME";
 		}
 		return super.value(runtime, column,value);
 	}
