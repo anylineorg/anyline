@@ -50,8 +50,6 @@ public class MariaAdapter extends MySQLGenusAdapter implements JDBCAdapter {
 		delimiterFr = "`";
 		delimiterTo = "`";
 	}
-	
-	private String delimiter;
 
 	/* *****************************************************************************************************************
 	 *
