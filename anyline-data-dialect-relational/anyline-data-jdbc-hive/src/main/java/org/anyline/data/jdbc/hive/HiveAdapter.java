@@ -49,21 +49,21 @@ public class HiveAdapter extends AbstractJDBCAdapter implements JDBCAdapter {
 		delimiterFr = "`";
 		delimiterTo = "`";
 
-		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.CHAR, new TypeMetadata.Refer("COLUMN_LENGTH", null, null, 0, 1, 1));
-		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.TEXT, new TypeMetadata.Refer("COLUMN_LENGTH", null, null, 1, 1, 1));
-		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.BOOLEAN, new TypeMetadata.Refer("COLUMN_LENGTH", null, null, 1,1, 1));
-		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.BYTES, new TypeMetadata.Refer("COLUMN_LENGTH", null, null, 0, 1, 1));
-		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.BLOB, new TypeMetadata.Refer("COLUMN_LENGTH", null, null, 1,1,1));
-		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.INT, new TypeMetadata.Refer("COLUMN_LENGTH", "DATA_PRECISION", null, 1, 1, 1));
-		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.FLOAT, new TypeMetadata.Refer("COLUMN_LENGTH", "DATA_PRECISION", "DATA_SCALE", 1, 0, 0));
-		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.DATE, new TypeMetadata.Refer("COLUMN_LENGTH", "DATA_PRECISION", "DATA_SCALE", 1, 1, 1));
-		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.TIME, new TypeMetadata.Refer("COLUMN_LENGTH", "DATA_PRECISION", "DATA_SCALE", 1, 1, 1));
-		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.DATETIME, new TypeMetadata.Refer("COLUMN_LENGTH", "DATA_PRECISION", "DATA_SCALE", 1, 1, 2));
-		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.TIMESTAMP, new TypeMetadata.Refer("COLUMN_LENGTH", "DATA_PRECISION", "DATA_SCALE", 1, 1, 2));
-		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.INTERVAL, new TypeMetadata.Refer("COLUMN_LENGTH", "DATA_PRECISION", "DATA_SCALE", 1, 2, 2));
-		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.COLLECTION, new TypeMetadata.Refer("COLUMN_LENGTH", null, null, 1, 1, 1));
-		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.GEOMETRY, new TypeMetadata.Refer("COLUMN_LENGTH", null, null, 1, 1, 1));
-		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.OTHER, new TypeMetadata.Refer("COLUMN_LENGTH", null, null, 1, 1, 1));
+		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.CHAR, new TypeMetadata.Refer("CHARACTER_MAXIMUM_LENGTH", null, null, 0, 1, 1));
+		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.TEXT, new TypeMetadata.Refer("CHARACTER_MAXIMUM_LENGTH", null, null, 1, 1, 1));
+		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.BOOLEAN, new TypeMetadata.Refer("CHARACTER_MAXIMUM_LENGTH", null, null, 1,1, 1));
+		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.BYTES, new TypeMetadata.Refer("CHARACTER_MAXIMUM_LENGTH", null, null, 0, 1, 1));
+		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.BLOB, new TypeMetadata.Refer("CHARACTER_MAXIMUM_LENGTH", null, null, 1,1,1));
+		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.INT, new TypeMetadata.Refer("CHARACTER_MAXIMUM_LENGTH", "NUMERIC_PRECISION", null, 1, 1, 1));
+		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.FLOAT, new TypeMetadata.Refer("CHARACTER_MAXIMUM_LENGTH", "NUMERIC_PRECISION", "NUMERIC_SCALE", 1, 0, 0));
+		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.DATE, new TypeMetadata.Refer("CHARACTER_MAXIMUM_LENGTH", "NUMERIC_PRECISION", "NUMERIC_SCALE", 1, 1, 1));
+		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.TIME, new TypeMetadata.Refer("CHARACTER_MAXIMUM_LENGTH", "NUMERIC_PRECISION", "NUMERIC_SCALE", 1, 1, 1));
+		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.DATETIME, new TypeMetadata.Refer("CHARACTER_MAXIMUM_LENGTH", "NUMERIC_PRECISION", "NUMERIC_SCALE", 1, 1, 2));
+		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.TIMESTAMP, new TypeMetadata.Refer("CHARACTER_MAXIMUM_LENGTH", "NUMERIC_PRECISION", "NUMERIC_SCALE", 1, 1, 2));
+		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.INTERVAL, new TypeMetadata.Refer("CHARACTER_MAXIMUM_LENGTH", "NUMERIC_PRECISION", "NUMERIC_SCALE", 1, 2, 2));
+		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.COLLECTION, new TypeMetadata.Refer("CHARACTER_MAXIMUM_LENGTH", null, null, 1, 1, 1));
+		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.GEOMETRY, new TypeMetadata.Refer("CHARACTER_MAXIMUM_LENGTH", null, null, 1, 1, 1));
+		MetadataReferHolder.reg(type(), TypeMetadata.CATEGORY.OTHER, new TypeMetadata.Refer("CHARACTER_MAXIMUM_LENGTH", null, null, 1, 1, 1));
 
 		for (HiveTypeMetadataAlias alias : HiveTypeMetadataAlias.values()) {
 			clear(alias);
@@ -79,8 +79,6 @@ public class HiveAdapter extends AbstractJDBCAdapter implements JDBCAdapter {
 			reg(reader.supports(), reader.reader());
 		}
 	}
-
-	private String delimiter;
 
 	/* *****************************************************************************************************************
 	 *
@@ -1683,9 +1681,14 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		Run run = new SimpleRun(runtime, configs);
 		runs.add(run);
 		StringBuilder builder = run.getBuilder();
-		builder.append("SELECT * FROM SYSTEM.TABLES_V");
-		configs.and("DATABASE_NAME", query.getSchemaName());
-		configs.and(Compare.LIKE_SIMPLE, "TABLE_NAME", query.getName());
+		//官方元数据走 information_schema(Hive 3.x), SYSTEM.TABLES_V 不是 HiveQL 对象(原查询必然失败)
+		builder.append("SELECT * FROM information_schema.tables");
+		if(null != query && null != query.getSchemaName()) {
+			configs.and("TABLE_SCHEMA", query.getSchemaName());
+		}
+		if(null != query && null != query.getName()) {
+			configs.and(Compare.LIKE_SIMPLE, "TABLE_NAME", query.getName());
+		}
 		//
 //		List<String> tps = this.names(Table.types(types));
 //		if (tps.isEmpty()) {
@@ -1705,10 +1708,10 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	public MetadataFieldRefer initTableFieldRefer() {
 		MetadataFieldRefer refer = new MetadataFieldRefer(Table.class);
 		refer.map(Table.FIELD_NAME, "TABLE_NAME");
-		refer.map(Table.FIELD_SCHEMA, "DATABASE_NAME");
-		refer.map(Table.FIELD_CREATE_TIME, "CREATE_TIME");
+		refer.map(Table.FIELD_SCHEMA, "TABLE_SCHEMA");
 		refer.map(Table.FIELD_TYPE, "TABLE_TYPE");
-		refer.map(Table.FIELD_COMMENT, "COMMENTSTRING");
+		//information_schema.tables 无备注列(表备注在 TBLPROPERTIES 里)
+		refer.map(Table.FIELD_COMMENT, "");
 		return refer;
 	}
 	/**
@@ -2287,9 +2290,12 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		Run run = new SimpleRun(runtime, configs);
 		runs.add(run);
 		StringBuilder builder = run.getBuilder();
-		builder.append("SELECT * FROM SYSTEM.COLUMNS_V ORDER BY COLUMN_ID ASC");
-		configs.and(Compare.LIKE_SIMPLE, "TABLE_NAME", query.getTableName());
-		configs.and("DATABASE_NAME", query.getSchemaName());
+		//官方元数据走 information_schema(Hive 3.x), SYSTEM.COLUMNS_V 不是 HiveQL 对象(原查询必然失败)
+		builder.append("SELECT * FROM information_schema.columns ORDER BY ORDINAL_POSITION ASC");
+		if(null != query) {
+			configs.and(Compare.LIKE_SIMPLE, "TABLE_NAME", query.getTableName());
+			configs.and("TABLE_SCHEMA", query.getSchemaName());
+		}
 
 		return runs;
 	}
@@ -2317,12 +2323,13 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 		MetadataFieldRefer refer = new MetadataFieldRefer(Column.class);
 		refer.map(Column.FIELD_NAME, "COLUMN_NAME");
 		refer.map(Column.FIELD_TABLE, "TABLE_NAME");
-		refer.map(Column.FIELD_SCHEMA, "DATABASE_NAME");
-		refer.map(Column.FIELD_COMMENT, "COMMENTSTRING");
-		refer.map(Column.FIELD_DEFAULT_VALUE, "DEFAULT_VALUE");
-		refer.map(Column.FIELD_NULLABLE, "NULLABLE");
-		refer.map(Column.FIELD_PRIMARY_CHECK, "UNIQUE_CONSTRAINT");
-		refer.map(Column.FIELD_POSITION, "COLUMN_ID");
+		refer.map(Column.FIELD_SCHEMA, "TABLE_SCHEMA");
+		//information_schema.columns 无备注列(列备注在 DESCRIBE 结果里)
+		refer.map(Column.FIELD_COMMENT, "");
+		refer.map(Column.FIELD_DEFAULT_VALUE, "COLUMN_DEFAULT");
+		refer.map(Column.FIELD_NULLABLE, "IS_NULLABLE");
+		refer.map(Column.FIELD_PRIMARY_CHECK, "");
+		refer.map(Column.FIELD_POSITION, "ORDINAL_POSITION");
 		refer.map(Column.FIELD_CATALOG, "");//忽略
 		refer.map(Column.FIELD_COLLATE, "");//忽略
 		return refer;
@@ -2336,8 +2343,8 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	@Override
 	public MetadataFieldRefer initDataTypeFieldRefer() {
 		MetadataFieldRefer refer = new MetadataFieldRefer(DataTypeDefine.class);
-		refer.map(DataTypeDefine.FIELD_NAME, "COLUMN_TYPE");
-		refer.map(DataTypeDefine.FIELD_LENGTH, "COLUMN_LENGTH");
+		refer.map(DataTypeDefine.FIELD_NAME, "DATA_TYPE");
+		refer.map(DataTypeDefine.FIELD_LENGTH, "CHARACTER_MAXIMUM_LENGTH");
 		return refer;
 	}
 
@@ -3783,7 +3790,8 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 				StringBuilder builder = run.getBuilder();
 				builder.append("ALTER TABLE ");
 				name(runtime, builder, meta);
-				builder.append(" SET LOCATION \"").append(uv).append("\"");
+				//Hive 官方改表备注 SET TBLPROPERTIES('comment'='...')(原抄成 SET LOCATION 语义语法双错)
+				builder.append(" SET TBLPROPERTIES(\"comment\" = \"").append(uv.replace("\"", "\\\"")).append("\")");
 			}
 		}
 		return runs;
@@ -4091,7 +4099,15 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 	@Override
 	public StringBuilder property(DataRuntime runtime, StringBuilder builder, Table meta) {
 		LinkedHashMap<String, Object> map = meta.getProperty();
-		boolean append = null != map && !map.isEmpty();
+		boolean append = false;
+		if(null != map) {
+			for(Object value: map.values()) {
+				if(BasicUtil.isNotEmpty(value)) {
+					append = true;
+					break;
+				}
+			}
+		}
 		if(append) {
 			builder.append("\nTBLPROPERTIES (");
 			boolean first = true;
@@ -4106,9 +4122,7 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 				first = false;
 				builder.append("\"").append(key).append("\" = \"").append(value).append("\"");
 			}
-			if(append) {
-				builder.append(")");
-			}
+			builder.append(")");
 		}
 		return builder;
 	}
@@ -6672,7 +6686,8 @@ public <T extends Table<T>> LinkedHashMap<String, T> tables(DataRuntime runtime,
 			return "CURRENT_DATE()";
 		}
 		if(value == SQL_BUILD_IN_VALUE.CURRENT_TIME) {
-			return "CURRENT_TIMESTAMP()";
+			//Hive 无 CURRENT_TIME 函数(原返回时间戳类型不匹配)
+			return null;
 		}
 		if(value == SQL_BUILD_IN_VALUE.CURRENT_TIMESTAMP) {
 			return "CURRENT_TIMESTAMP()";
